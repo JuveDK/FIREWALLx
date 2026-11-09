@@ -1,0 +1,7 @@
+[env]
+PATH = { value = "D:\\.rustup\\toolchains\\stable-x86_64-pc-windows-gnu\\lib\\rustlib\\x86_64-pc-windows-gnu\\bin\\self-contained", relative = false }
+
+[target.x86_64-pc-windows-gnu]
+rustflags = [
+    "-L", "native=D:\\.rustup\\toolchains\\stable-x86_64-pc-windows-gnu\\lib\\rustlib\\x86_64-pc-windows-gnu\\bin\\self-contained"
+]

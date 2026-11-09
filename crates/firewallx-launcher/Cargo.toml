@@ -1,0 +1,10 @@
+[package]
+name = "firewallx-launcher"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+windows = { workspace = true }
+
+[build-dependencies]
+winres = "0.1"

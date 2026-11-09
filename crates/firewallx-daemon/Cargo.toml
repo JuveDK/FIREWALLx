@@ -1,0 +1,23 @@
+[package]
+name = "firewallx-daemon"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "firewallx-daemon"
+path = "src/main.rs"
+
+[dependencies]
+firewallx-core = { path = "../firewallx-core" }
+firewallx-telemetry = { path = "../firewallx-telemetry" }
+firewallx-sniffer = { path = "../firewallx-sniffer" }
+firewallx-ipc = { path = "../firewallx-ipc" }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+anyhow = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+windows = { workspace = true }
+parking_lot = { workspace = true }

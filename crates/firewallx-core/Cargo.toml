@@ -1,0 +1,19 @@
+[package]
+name = "firewallx-core"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+firewallx-telemetry = { path = "../firewallx-telemetry" }
+firewallx-ipc = { path = "../firewallx-ipc" }
+windows = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+parking_lot = { workspace = true }
+tracing = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+ipnet = { workspace = true }
+chrono = { workspace = true }
+sha2 = { workspace = true }

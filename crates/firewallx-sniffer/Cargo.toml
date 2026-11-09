@@ -1,0 +1,17 @@
+[package]
+name = "firewallx-sniffer"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+firewallx-ipc = { path = "../firewallx-ipc" }
+firewallx-telemetry = { path = "../firewallx-telemetry" }
+windows = { workspace = true }
+tokio = { workspace = true }
+parking_lot = { workspace = true }
+tracing = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+ipnet = { workspace = true }
+chrono = { workspace = true }
+serde = { workspace = true }
