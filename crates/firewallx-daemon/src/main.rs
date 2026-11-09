@@ -573,6 +573,8 @@ fn process_request(
             let current_mode = *engine.mode.read();
             let profile_str = engine.telemetry.read().profile.to_string();
 
+            let pending = engine.pending_prompts.read().clone();
+
             IpcResponse::Status {
                 mode: current_mode,
                 telemetry_profile: profile_str,
@@ -582,6 +584,7 @@ fn process_request(
                 ip_rules_count: ip_rules.len(),
                 service_rules_count: service_rules.len(),
                 stats: engine.get_stats(),
+                pending_prompts: pending,
             }
         }
 

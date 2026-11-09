@@ -388,6 +388,8 @@ pub enum IpcResponse {
         ip_rules_count: usize,
         service_rules_count: usize,
         stats: SystemStats,
+        #[serde(default)]
+        pending_prompts: Vec<AppPrompt>,
     },
     Rules {
         app_rules: Vec<AppRule>,

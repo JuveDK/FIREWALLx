@@ -220,7 +220,7 @@ async fn main() -> Result<()> {
     // Cargar estado inicial si está conectado
     if *conn_status_rx.borrow() {
         app.set_status("Conectado con éxito al Demonio FIREWALLx");
-        if let Some(IpcResponse::Status { mode, telemetry_profile, sniffer_active, stats, .. }) =
+        if let Some(IpcResponse::Status { mode, telemetry_profile, sniffer_active, stats, pending_prompts, .. }) =
             send_ipc_req(&req_tx, IpcRequest::GetStatus).await
         {
             app.mode = mode;
@@ -229,6 +229,12 @@ async fn main() -> Result<()> {
             app.kill_switch_active = stats.kill_switch_active;
             app.silent_mode_active = stats.silent_mode_active;
             app.stats = stats;
+            // Hidratar inmediatamente las alertas pendientes que ya existían en el demonio
+            for p in pending_prompts {
+                if !app.active_prompt.iter().any(|existing| existing.prompt_id == p.prompt_id || existing.process_path == p.process_path) {
+                    app.active_prompt.push_back(p);
+                }
+            }
         }
 
         if let Some(IpcResponse::Rules { app_rules, port_rules, ip_rules, service_rules }) =
@@ -754,7 +760,7 @@ async fn main() -> Result<()> {
 
             if is_connected {
                 // Siempre refrescar estado y estadísticas globales
-                if let Some(IpcResponse::Status { mode, telemetry_profile, sniffer_active, stats, .. }) =
+                if let Some(IpcResponse::Status { mode, telemetry_profile, sniffer_active, stats, pending_prompts, .. }) =
                     send_ipc_req(&req_tx, IpcRequest::GetStatus).await
                 {
                     app.mode = mode;
@@ -763,6 +769,12 @@ async fn main() -> Result<()> {
                     app.kill_switch_active = stats.kill_switch_active;
                     app.silent_mode_active = stats.silent_mode_active;
                     app.stats = stats;
+                    // Mantener sincronizadas las alertas pendientes
+                    for p in pending_prompts {
+                        if !app.active_prompt.iter().any(|existing| existing.prompt_id == p.prompt_id || existing.process_path == p.process_path) {
+                            app.active_prompt.push_back(p);
+                        }
+                    }
                 }
 
                 // Solo consultar la tabla de conexiones de Windows si el usuario está mirando esa pestaña
