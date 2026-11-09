@@ -292,11 +292,25 @@ fn spawn_native_prompt_dialog(prompt: firewallx_ipc::AppPrompt) {
         let wide_msg: Vec<u16> = message.encode_utf16().collect();
 
         unsafe {
+            let hwnd_owner = {
+                let raw = TRAY_HWND_RAW.load(Ordering::SeqCst);
+                if raw != 0 {
+                    let h = HWND(raw as *mut std::ffi::c_void);
+                    let _ = SetForegroundWindow(h);
+                    h
+                } else {
+                    HWND(std::ptr::null_mut())
+                }
+            };
+
+            // Flags para forzar visualización sobre absolutamente todas las ventanas:
+            // MB_SYSTEMMODAL (0x1000) ancla el diálogo al frente de todo el escritorio de Windows
+            // MB_TOPMOST (0x40000) + MB_SETFOREGROUND (0x10000) fuerzan el Z-order superior
             let res = MessageBoxW(
-                HWND(std::ptr::null_mut()),
+                hwnd_owner,
                 PCWSTR(wide_msg.as_ptr()),
                 PCWSTR(wide_title.as_ptr()),
-                MB_YESNOCANCEL | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND,
+                MB_YESNOCANCEL | MB_ICONQUESTION | MB_SYSTEMMODAL | MB_TOPMOST | MB_SETFOREGROUND,
             );
 
             match res {
