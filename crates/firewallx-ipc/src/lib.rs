@@ -385,6 +385,11 @@ pub enum IpcNotification {
         exe_path: String,
         duration_seconds: u64,
     },
+    // Evento emitido cuando un prompt es resuelto (desde TUI, Tray o API) para descartarlo en todos los clientes
+    PromptResolved {
+        prompt_id: u64,
+        process_path: String,
+    },
     // Eventos de Tickets de API
     ApiTicketPrompt(ApiTicketRequest),
     ApiTicketRevoked {

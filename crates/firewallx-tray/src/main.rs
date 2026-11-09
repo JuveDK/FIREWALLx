@@ -449,6 +449,17 @@ fn start_notification_listener() {
                                     // para asegurar que el usuario la vea inmediatamente aunque la consola esté cerrada
                                     spawn_native_prompt_dialog(prompt);
                                 }
+                                IpcServerMessage::Notification(IpcNotification::PromptResolved { prompt_id, .. }) => {
+                                    // Sincronización cruzada: Si el prompt fue resuelto desde la TUI u otro cliente,
+                                    // limpiarlo inmediatamente del tray para no mostrarlo duplicado
+                                    if let Ok(mut lock) = PENDING_PROMPT.lock() {
+                                        if let Some(p) = lock.as_ref() {
+                                            if p.prompt_id == prompt_id {
+                                                *lock = None;
+                                            }
+                                        }
+                                    }
+                                }
                                 _ => {}
                             }
                         }

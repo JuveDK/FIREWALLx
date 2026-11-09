@@ -779,6 +779,10 @@ fn process_request(
                     None => "permanente".to_string(),
                 };
                 let vpn_str = if vpn_only { " [SOLO VPN]" } else { "" };
+                let _ = notif_tx.send(IpcNotification::PromptResolved {
+                    prompt_id: prompt.prompt_id,
+                    process_path: prompt.process_path.clone(),
+                });
                 let _ = notif_tx.send(IpcNotification::StatsUpdated(engine.get_stats()));
                 IpcResponse::Ok(format!("Decisión aplicada para {} ({:?}{}, {})", prompt.process_name, action, vpn_str, dur_str))
             } else {

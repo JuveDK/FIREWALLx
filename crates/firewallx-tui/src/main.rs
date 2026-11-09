@@ -295,6 +295,10 @@ async fn main() -> Result<()> {
                     app.next_app_armed = false;
                     app.set_status(&format!("⚡ Concedido acceso a '{}' por {} min (Ventana cerrada)", app_name, duration_seconds / 60));
                 }
+                IpcNotification::PromptResolved { prompt_id, process_path } => {
+                    app.active_prompt.retain(|p| p.prompt_id != prompt_id && p.process_path != process_path);
+                    app.set_status(&format!("Alerta de '{}' resuelta externamente", process_path));
+                }
                 IpcNotification::IntegrityWarning { app_name, exe_path, expected_hash, current_hash } => {
                     app.active_integrity_prompt = Some((app_name.clone(), exe_path, expected_hash, current_hash));
                     app.set_status(&format!("[⚠️] Aplicacion '{}' modificada en disco", app_name));
