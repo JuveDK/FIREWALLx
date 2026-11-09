@@ -28,15 +28,6 @@ const IDM_NEXT_APP_30M: usize = 1012;
 const IDM_NEXT_APP_1H: usize = 1013;
 const IDM_NEXT_APP_CANCEL: usize = 1014;
 
-// Acciones para la alerta interactiva en bandeja
-const IDM_PROMPT_BLOCK: usize = 1020;
-const IDM_PROMPT_ALLOW_5M: usize = 1021;
-const IDM_PROMPT_ALLOW_15M: usize = 1022;
-const IDM_PROMPT_ALLOW_1H: usize = 1023;
-const IDM_PROMPT_ALLOW_ALWAYS: usize = 1024;
-const IDM_PROMPT_ALLOW_VPN: usize = 1025;
-const IDM_PROMPT_DISMISS: usize = 1026;
-
 static KILL_SWITCH_ACTIVE: AtomicBool = AtomicBool::new(false);
 static SILENT_MODE_ACTIVE: AtomicBool = AtomicBool::new(false);
 static NEXT_APP_ARMED: AtomicBool = AtomicBool::new(false);
@@ -199,26 +190,6 @@ fn disarm_next_app_ipc() {
     });
 }
 
-fn respond_prompt_ipc(prompt_id: u64, action: firewallx_ipc::RuleAction, duration_seconds: Option<u64>, vpn_only: bool) {
-    std::thread::spawn(move || {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build();
-        if let Ok(rt) = rt {
-            rt.block_on(async {
-                if let Ok(mut client) = IpcClientHelper::connect(PIPE_NAME).await {
-                    let _ = IpcClientHelper::send_request(&mut client, &IpcRequest::RespondAppPrompt {
-                        prompt_id,
-                        action,
-                        duration_seconds,
-                        vpn_only,
-                    }).await;
-                }
-            });
-        }
-    });
-}
-
 fn show_tray_balloon(title: &str, info: &str) {
     let raw = TRAY_HWND_RAW.load(Ordering::SeqCst);
     if raw != 0 {
@@ -245,109 +216,6 @@ fn show_tray_balloon(title: &str, info: &str) {
             let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
         }
     }
-}
-
-/// Muestra un diálogo emergente modal nativo de Windows (TopMost) cuando una nueva aplicación solicita red.
-/// Pregunta directamente al usuario si desea Permitir o Bloquear, sin necesidad de tener abierta la consola TUI.
-fn spawn_native_prompt_dialog(prompt: firewallx_ipc::AppPrompt) {
-    std::thread::spawn(move || {
-        let (scope_icon, scope_title, scope_color_note) = match prompt.network_scope {
-            firewallx_ipc::NetworkScope::Loopback => ("🔄", "[RED LOCAL - LOOPBACK (127.0.0.1)]", "Tráfico interno exclusivo de esta máquina."),
-            firewallx_ipc::NetworkScope::LocalNetwork => ("🏢", "[RED INTERNA - LAN PRIVADA (Local)]", "Conexión con dispositivos en tu red de área local / WiFi / Subred privada."),
-            firewallx_ipc::NetworkScope::Internet => ("🌐", "[RED EXTERNA - INTERNET PÚBLICA (WAN)]", "¡ATENCIÓN! Tráfico saliente hacia servidores públicos de Internet."),
-        };
-
-        let title = format!("{} FIREWALLx - Alerta: {}\0", scope_icon, scope_title);
-        let port_info = if let Some(p) = prompt.inherited_port {
-            format!("Puerto: {}", p)
-        } else {
-            format!("Destino: {}:{} ({})", prompt.remote_ip, prompt.remote_port, prompt.protocol)
-        };
-
-        let message = format!(
-            "════════════════════════════════════════════════════════════\n\
-            TIPO DE RED: {} {}\n\
-            Nota: {}\n\
-            ════════════════════════════════════════════════════════════\n\n\
-            • Aplicación: {}\n\
-            • PID: {}\n\
-            • {}\n\
-            • Origen: {}\n\
-            • Ruta: {}\n\n\
-            ¿Deseas permitir la conexión de esta aplicación?\n\n\
-            [ SÍ ]     -> Permitir Siempre\n\
-            [ NO ]     -> Bloquear en Kernel WFP\n\
-            [CANCELAR] -> Conceder 5 minutos temporales\0",
-            scope_icon,
-            scope_title,
-            scope_color_note,
-            prompt.process_name,
-            prompt.pid,
-            port_info,
-            prompt.origin,
-            prompt.process_path
-        );
-
-        let wide_title: Vec<u16> = title.encode_utf16().collect();
-        let wide_msg: Vec<u16> = message.encode_utf16().collect();
-
-        unsafe {
-            let hwnd_owner = {
-                let raw = TRAY_HWND_RAW.load(Ordering::SeqCst);
-                if raw != 0 {
-                    let h = HWND(raw as *mut std::ffi::c_void);
-                    let _ = SetForegroundWindow(h);
-                    h
-                } else {
-                    HWND(std::ptr::null_mut())
-                }
-            };
-
-            // Flags para forzar visualización sobre absolutamente todas las ventanas:
-            // MB_SYSTEMMODAL (0x1000) ancla el diálogo al frente de todo el escritorio de Windows
-            // MB_TOPMOST (0x40000) + MB_SETFOREGROUND (0x10000) fuerzan el Z-order superior
-            let res = MessageBoxW(
-                hwnd_owner,
-                PCWSTR(wide_msg.as_ptr()),
-                PCWSTR(wide_title.as_ptr()),
-                MB_YESNOCANCEL | MB_ICONQUESTION | MB_SYSTEMMODAL | MB_TOPMOST | MB_SETFOREGROUND,
-            );
-
-            match res {
-                IDYES => {
-                    respond_prompt_ipc(prompt.prompt_id, firewallx_ipc::RuleAction::Allow, None, false);
-                    show_tray_balloon(
-                        "🛡️ FIREWALLx: Concedido Siempre",
-                        &format!("'{}' autorizada de forma permanente.", prompt.process_name)
-                    );
-                }
-                IDNO => {
-                    respond_prompt_ipc(prompt.prompt_id, firewallx_ipc::RuleAction::Block, None, false);
-                    show_tray_balloon(
-                        "🛑 FIREWALLx: Bloqueada",
-                        &format!("'{}' ha sido bloqueada en kernel WFP.", prompt.process_name)
-                    );
-                }
-                IDCANCEL => {
-                    respond_prompt_ipc(prompt.prompt_id, firewallx_ipc::RuleAction::Allow, Some(300), false);
-                    show_tray_balloon(
-                        "⏱️ FIREWALLx: Concedido 5 min",
-                        &format!("'{}' autorizada temporalmente por 5 minutos.", prompt.process_name)
-                    );
-                }
-                _ => {}
-            }
-
-            // Limpiar la alerta de pendientes si coincide
-            if let Ok(mut lock) = PENDING_PROMPT.lock() {
-                if let Some(p) = lock.as_ref() {
-                    if p.prompt_id == prompt.prompt_id {
-                        *lock = None;
-                    }
-                }
-            }
-        }
-    });
 }
 
 fn restart_daemon_proc() {
@@ -468,18 +336,15 @@ fn start_notification_listener() {
                                         "🛡️ FIREWALLx: Solicitud de Conexión"
                                     };
 
-                                    let body = format!("{} - {}{}\n{}\nHaz clic para Bloquear o Conceder Tiempo.", scope_tag, prompt.process_name, port_label, origin_label);
+                                    let body = format!("{} - {}{}\n{}\nHaz clic aquí para abrir la terminal y gestionar el permiso.", scope_tag, prompt.process_name, port_label, origin_label);
 
-                                    // Guardar la alerta activa para desplegar menú con botones de acción directa
+                                    // Guardar la alerta activa
                                     if let Ok(mut lock) = PENDING_PROMPT.lock() {
                                         *lock = Some(prompt.clone());
                                     }
 
+                                    // Notificación no intrusiva en bandeja
                                     show_tray_balloon(title, &body);
-
-                                    // Lanzar ventana emergente nativa interactiva en primer plano (TopMost)
-                                    // para asegurar que el usuario la vea inmediatamente aunque la consola esté cerrada
-                                    spawn_native_prompt_dialog(prompt);
                                 }
                                 IpcServerMessage::Notification(IpcNotification::PromptResolved { prompt_id, .. }) => {
                                     // Sincronización cruzada: Si el prompt fue resuelto desde la TUI u otro cliente,
@@ -557,48 +422,6 @@ unsafe fn show_context_menu(hwnd: HWND) {
     let wide_status: Vec<u16> = "[*] WFP Subcapa 0xFFFF: Activa (Telemetria Neutralizada)\0".encode_utf16().collect();
     let wide_restart: Vec<u16> = "[Reiniciar] Motor Demonio\0".encode_utf16().collect();
     let wide_exit: Vec<u16> = "[X] Salir de FIREWALLx\0".encode_utf16().collect();
-
-    // Si hay una alerta de aplicación activa, insertarla con máxima prioridad en el menú
-    let maybe_prompt = PENDING_PROMPT.lock().ok().and_then(|guard| guard.clone());
-    if let Some(prompt) = maybe_prompt {
-        let origin_str = match prompt.origin {
-            firewallx_ipc::AppOrigin::UserManual => "Usuario Manual",
-            firewallx_ipc::AppOrigin::BackgroundAuto => "Segundo Plano",
-            firewallx_ipc::AppOrigin::Suspicious => "⚠️ SOSPECHOSO",
-            firewallx_ipc::AppOrigin::ExplicitRule => "Explícita",
-        };
-        let pto_str = if let Some(p) = prompt.inherited_port {
-            format!(" [Pto: {}]", p)
-        } else {
-            format!(" [Pto: {}]", prompt.remote_port)
-        };
-
-        let scope_badge = match prompt.network_scope {
-            firewallx_ipc::NetworkScope::Loopback => "🔄 [LOCAL 127.0.0.1]",
-            firewallx_ipc::NetworkScope::LocalNetwork => "🏢 [RED INTERNA / LAN]",
-            firewallx_ipc::NetworkScope::Internet => "🌐 [INTERNET EXTERNO / WAN]",
-        };
-
-        let prompt_header: Vec<u16> = format!("🚨 {} - {}{} ({})\0", scope_badge, prompt.process_name, pto_str, origin_str).encode_utf16().collect();
-        let wide_prompt_block: Vec<u16> = "🛑 [1] BLOQUEAR AHORA\0".encode_utf16().collect();
-        let wide_prompt_5m: Vec<u16> = "⏱️ [2] Permitir 5 Minutos\0".encode_utf16().collect();
-        let wide_prompt_15m: Vec<u16> = "⏱️ [3] Permitir 15 Minutos\0".encode_utf16().collect();
-        let wide_prompt_1h: Vec<u16> = "⏱️ [4] Permitir 1 Hora\0".encode_utf16().collect();
-        let wide_prompt_always: Vec<u16> = "🛡️ [5] Permitir Siempre\0".encode_utf16().collect();
-        let wide_prompt_vpn: Vec<u16> = "🔒 [6] Permitir SOLO POR VPN\0".encode_utf16().collect();
-        let wide_prompt_dismiss: Vec<u16> = "❌ Descartar Alerta de Bandeja\0".encode_utf16().collect();
-
-        let _ = AppendMenuW(hmenu, MF_STRING, 0, PCWSTR(prompt_header.as_ptr()));
-        let _ = EnableMenuItem(hmenu, 0, MF_GRAYED);
-        let _ = AppendMenuW(hmenu, MF_STRING, IDM_PROMPT_BLOCK, PCWSTR(wide_prompt_block.as_ptr()));
-        let _ = AppendMenuW(hmenu, MF_STRING, IDM_PROMPT_ALLOW_5M, PCWSTR(wide_prompt_5m.as_ptr()));
-        let _ = AppendMenuW(hmenu, MF_STRING, IDM_PROMPT_ALLOW_15M, PCWSTR(wide_prompt_15m.as_ptr()));
-        let _ = AppendMenuW(hmenu, MF_STRING, IDM_PROMPT_ALLOW_1H, PCWSTR(wide_prompt_1h.as_ptr()));
-        let _ = AppendMenuW(hmenu, MF_STRING, IDM_PROMPT_ALLOW_ALWAYS, PCWSTR(wide_prompt_always.as_ptr()));
-        let _ = AppendMenuW(hmenu, MF_STRING, IDM_PROMPT_ALLOW_VPN, PCWSTR(wide_prompt_vpn.as_ptr()));
-        let _ = AppendMenuW(hmenu, MF_STRING, IDM_PROMPT_DISMISS, PCWSTR(wide_prompt_dismiss.as_ptr()));
-        let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
-    }
 
     let _ = AppendMenuW(hmenu, MF_STRING, IDM_OPEN, PCWSTR(wide_open.as_ptr()));
     let _ = SetMenuDefaultItem(hmenu, IDM_OPEN as u32, 0);
@@ -681,11 +504,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                 WM_LBUTTONDBLCLK => {
                     open_tui_console();
                 }
-                // Si el usuario hace clic en el globo/notificación de Windows
-                NIN_BALLOONUSERCLICK | WM_LBUTTONUP
-                    if PENDING_PROMPT.lock().map(|g| g.is_some()).unwrap_or(false) => {
-                        show_context_menu(hwnd);
-                    }
+                // Si el usuario hace clic en el globo/notificación de Windows o clic izquierdo en el icono de bandeja
+                NIN_BALLOONUSERCLICK | WM_LBUTTONUP => {
+                    open_tui_console();
+                }
                 _ => {}
             }
             LRESULT(0)
@@ -694,59 +516,6 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             let cmd_id = wparam.0 & 0xffff;
             match cmd_id {
                 IDM_OPEN => open_tui_console(),
-                IDM_PROMPT_BLOCK => {
-                    if let Ok(mut lock) = PENDING_PROMPT.lock() {
-                        if let Some(prompt) = lock.take() {
-                            respond_prompt_ipc(prompt.prompt_id, firewallx_ipc::RuleAction::Block, None, false);
-                            show_tray_balloon("🛑 FIREWALLx: Bloqueada", &format!("{} ha sido bloqueada permanentemente.", prompt.process_name));
-                        }
-                    }
-                }
-                IDM_PROMPT_ALLOW_5M => {
-                    if let Ok(mut lock) = PENDING_PROMPT.lock() {
-                        if let Some(prompt) = lock.take() {
-                            respond_prompt_ipc(prompt.prompt_id, firewallx_ipc::RuleAction::Allow, Some(300), false);
-                            show_tray_balloon("⏱️ FIREWALLx: Concedido 5 min", &format!("{} autorizada por 5 minutos.", prompt.process_name));
-                        }
-                    }
-                }
-                IDM_PROMPT_ALLOW_15M => {
-                    if let Ok(mut lock) = PENDING_PROMPT.lock() {
-                        if let Some(prompt) = lock.take() {
-                            respond_prompt_ipc(prompt.prompt_id, firewallx_ipc::RuleAction::Allow, Some(900), false);
-                            show_tray_balloon("⏱️ FIREWALLx: Concedido 15 min", &format!("{} autorizada por 15 minutos.", prompt.process_name));
-                        }
-                    }
-                }
-                IDM_PROMPT_ALLOW_1H => {
-                    if let Ok(mut lock) = PENDING_PROMPT.lock() {
-                        if let Some(prompt) = lock.take() {
-                            respond_prompt_ipc(prompt.prompt_id, firewallx_ipc::RuleAction::Allow, Some(3600), false);
-                            show_tray_balloon("⏱️ FIREWALLx: Concedido 1 hora", &format!("{} autorizada por 1 hora.", prompt.process_name));
-                        }
-                    }
-                }
-                IDM_PROMPT_ALLOW_ALWAYS => {
-                    if let Ok(mut lock) = PENDING_PROMPT.lock() {
-                        if let Some(prompt) = lock.take() {
-                            respond_prompt_ipc(prompt.prompt_id, firewallx_ipc::RuleAction::Allow, None, false);
-                            show_tray_balloon("🛡️ FIREWALLx: Permitido Siempre", &format!("{} autorizada de forma permanente.", prompt.process_name));
-                        }
-                    }
-                }
-                IDM_PROMPT_ALLOW_VPN => {
-                    if let Ok(mut lock) = PENDING_PROMPT.lock() {
-                        if let Some(prompt) = lock.take() {
-                            respond_prompt_ipc(prompt.prompt_id, firewallx_ipc::RuleAction::Allow, None, true);
-                            show_tray_balloon("🔒 FIREWALLx: Permitido Solo VPN", &format!("{} autorizada únicamente bajo interfaces VPN.", prompt.process_name));
-                        }
-                    }
-                }
-                IDM_PROMPT_DISMISS => {
-                    if let Ok(mut lock) = PENDING_PROMPT.lock() {
-                        *lock = None;
-                    }
-                }
                 IDM_NEXT_APP_5M => arm_next_app_ipc(300),
                 IDM_NEXT_APP_15M => arm_next_app_ipc(900),
                 IDM_NEXT_APP_30M => arm_next_app_ipc(1800),
