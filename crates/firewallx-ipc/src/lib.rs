@@ -182,6 +182,55 @@ pub struct CapturedPacket {
     pub action_taken: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Default)]
+pub enum NetworkScope {
+    Loopback,       // 127.0.0.1 / ::1
+    LocalNetwork,   // LAN Privada: 192.168.x.x, 10.x.x.x, 172.16-31.x.x, Link-Local
+    #[default]
+    Internet,       // WAN Pública / Internet Externa
+}
+
+impl std::fmt::Display for NetworkScope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NetworkScope::Loopback => write!(f, "🏠 Local (Loopback)"),
+            NetworkScope::LocalNetwork => write!(f, "🏢 Red Interna (LAN Privada)"),
+            NetworkScope::Internet => write!(f, "🌐 Internet Externa (WAN Pública)"),
+        }
+    }
+}
+
+impl NetworkScope {
+    pub fn classify_ip(ip_str: &str) -> Self {
+        if let Ok(ip) = ip_str.parse::<std::net::IpAddr>() {
+            match ip {
+                std::net::IpAddr::V4(v4) => {
+                    if v4.is_loopback() {
+                        NetworkScope::Loopback
+                    } else if v4.is_private() || v4.is_link_local() || v4.is_multicast() || v4.is_broadcast() {
+                        NetworkScope::LocalNetwork
+                    } else {
+                        NetworkScope::Internet
+                    }
+                }
+                std::net::IpAddr::V6(v6) => {
+                    if v6.is_loopback() {
+                        NetworkScope::Loopback
+                    } else if v6.is_multicast() || (v6.segments()[0] & 0xfe00) == 0xfc00 || (v6.segments()[0] & 0xffc0) == 0xfe80 {
+                        // Unique Local Address (fc00::/7) o Link-Local (fe80::/10)
+                        NetworkScope::LocalNetwork
+                    } else {
+                        NetworkScope::Internet
+                    }
+                }
+            }
+        } else {
+            NetworkScope::Internet
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppPrompt {
     pub prompt_id: u64,
@@ -202,6 +251,8 @@ pub struct AppPrompt {
     pub inherited_port: Option<u16>,
     #[serde(default)]
     pub vpn_only: bool,
+    #[serde(default)]
+    pub network_scope: NetworkScope,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

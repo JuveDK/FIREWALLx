@@ -897,7 +897,30 @@ fn render_prompt_modal(frame: &mut Frame, app: &mut AppState, prompt: &firewallx
         String::new()
     };
 
+    let (scope_icon, scope_label, scope_style) = match prompt.network_scope {
+        firewallx_ipc::NetworkScope::Loopback => (
+            "🔄",
+            "RED LOCAL / LOOPBACK (127.0.0.1 - Tráfico Interno del Host)",
+            Style::default().fg(Color::LightCyan).add_modifier(Modifier::BOLD),
+        ),
+        firewallx_ipc::NetworkScope::LocalNetwork => (
+            "🏢",
+            "RED INTERNA / LAN PRIVADA (Conexión dentro de tu red local)",
+            Style::default().fg(Color::Green).add_modifier(Modifier::BOLD),
+        ),
+        firewallx_ipc::NetworkScope::Internet => (
+            "🌐",
+            "RED EXTERNA / INTERNET PÚBLICA (Salida directa a la WAN)",
+            Style::default().fg(Color::LightRed).add_modifier(Modifier::BOLD),
+        ),
+    };
+
     let p_info = vec![
+        Line::from(vec![
+            Span::styled("Alcance de Red: ", Style::default().add_modifier(Modifier::BOLD)),
+            Span::styled(format!("{} ", scope_icon), Style::default()),
+            Span::styled(scope_label, scope_style),
+        ]),
         Line::from(vec![
             Span::styled("Aplicación: ", Style::default().add_modifier(Modifier::BOLD)),
             Span::styled(&prompt.process_name, Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),

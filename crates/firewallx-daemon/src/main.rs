@@ -342,13 +342,14 @@ async fn main() -> Result<()> {
 
                                 // Notificar a los clientes (TUI y Tray) para aviso y posibilidad de cancelación/bloqueo
                                 let prompt_id = engine_auditor.next_prompt_id();
+                                let network_scope = firewallx_ipc::NetworkScope::classify_ip(&r_ip);
                                 let prompt = firewallx_ipc::AppPrompt {
                                     prompt_id,
                                     pid: conn.pid,
                                     process_name: name.clone(),
                                     process_path: path.clone(),
                                     sha256_hash: sha_opt,
-                                    remote_ip: r_ip,
+                                    remote_ip: r_ip.clone(),
                                     remote_port: r_port,
                                     protocol: conn.protocol.clone(),
                                     domain: None,
@@ -358,6 +359,7 @@ async fn main() -> Result<()> {
                                     origin,
                                     inherited_port: Some(r_port),
                                     vpn_only: false,
+                                    network_scope,
                                 };
 
                                 {
@@ -382,6 +384,7 @@ async fn main() -> Result<()> {
                                         .clone();
                                     let sha256_hash = if sha256_hash.is_empty() { None } else { Some(sha256_hash) };
 
+                                    let network_scope = firewallx_ipc::NetworkScope::classify_ip(&r_ip);
                                     let prompt = firewallx_ipc::AppPrompt {
                                         prompt_id,
                                         pid: conn.pid,
@@ -398,6 +401,7 @@ async fn main() -> Result<()> {
                                         origin,
                                         inherited_port: if is_port_allowed { Some(r_port) } else { None },
                                         vpn_only: false,
+                                        network_scope,
                                     };
 
                                     prompts.push(prompt.clone());

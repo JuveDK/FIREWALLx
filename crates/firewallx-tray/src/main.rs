@@ -251,7 +251,13 @@ fn show_tray_balloon(title: &str, info: &str) {
 /// Pregunta directamente al usuario si desea Permitir o Bloquear, sin necesidad de tener abierta la consola TUI.
 fn spawn_native_prompt_dialog(prompt: firewallx_ipc::AppPrompt) {
     std::thread::spawn(move || {
-        let title = "🛡️ FIREWALLx - Control de Red en Kernel\0";
+        let (scope_icon, scope_title, scope_color_note) = match prompt.network_scope {
+            firewallx_ipc::NetworkScope::Loopback => ("🔄", "[RED LOCAL - LOOPBACK (127.0.0.1)]", "Tráfico interno exclusivo de esta máquina."),
+            firewallx_ipc::NetworkScope::LocalNetwork => ("🏢", "[RED INTERNA - LAN PRIVADA (Local)]", "Conexión con dispositivos en tu red de área local / WiFi / Subred privada."),
+            firewallx_ipc::NetworkScope::Internet => ("🌐", "[RED EXTERNA - INTERNET PÚBLICA (WAN)]", "¡ATENCIÓN! Tráfico saliente hacia servidores públicos de Internet."),
+        };
+
+        let title = format!("{} FIREWALLx - Alerta: {}\0", scope_icon, scope_title);
         let port_info = if let Some(p) = prompt.inherited_port {
             format!("Puerto: {}", p)
         } else {
@@ -259,16 +265,22 @@ fn spawn_native_prompt_dialog(prompt: firewallx_ipc::AppPrompt) {
         };
 
         let message = format!(
-            "La siguiente aplicación solicita acceso a Internet:\n\n\
-            • Proceso: {}\n\
+            "════════════════════════════════════════════════════════════\n\
+            TIPO DE RED: {} {}\n\
+            Nota: {}\n\
+            ════════════════════════════════════════════════════════════\n\n\
+            • Aplicación: {}\n\
             • PID: {}\n\
             • {}\n\
             • Origen: {}\n\
             • Ruta: {}\n\n\
-            ¿Deseas permitir el tráfico de esta aplicación?\n\n\
+            ¿Deseas permitir la conexión de esta aplicación?\n\n\
             [ SÍ ]     -> Permitir Siempre\n\
             [ NO ]     -> Bloquear en Kernel WFP\n\
             [CANCELAR] -> Conceder 5 minutos temporales\0",
+            scope_icon,
+            scope_title,
+            scope_color_note,
             prompt.process_name,
             prompt.pid,
             port_info,
@@ -428,15 +440,21 @@ fn start_notification_listener() {
                                         format!(" | Puerto: {}", prompt.remote_port)
                                     };
 
+                                    let scope_tag = match prompt.network_scope {
+                                        firewallx_ipc::NetworkScope::Loopback => "🔄 [LOCAL/LOOPBACK]",
+                                        firewallx_ipc::NetworkScope::LocalNetwork => "🏢 [RED INTERNA / LAN]",
+                                        firewallx_ipc::NetworkScope::Internet => "🌐 [INTERNET / WAN]",
+                                    };
+
                                     let title = if prompt.inherited_port.is_some() {
                                         "⚡ FIREWALLx: [Auto-Rango] App Detectada"
                                     } else if prompt.is_lolbin || prompt.origin == firewallx_ipc::AppOrigin::Suspicious {
                                         "🚨 FIREWALLx: [ALERTA SOSPECHOSA] Proceso Detectado"
                                     } else {
-                                        "🛡️ FIREWALLx: [Nueva App] Solicitud de Red"
+                                        "🛡️ FIREWALLx: Solicitud de Conexión"
                                     };
 
-                                    let body = format!("{}{} ({})\nHaz clic para Bloquear o Conceder Tiempo.", prompt.process_name, port_label, origin_label);
+                                    let body = format!("{} - {}{}\n{}\nHaz clic para Bloquear o Conceder Tiempo.", scope_tag, prompt.process_name, port_label, origin_label);
 
                                     // Guardar la alerta activa para desplegar menú con botones de acción directa
                                     if let Ok(mut lock) = PENDING_PROMPT.lock() {
@@ -541,7 +559,13 @@ unsafe fn show_context_menu(hwnd: HWND) {
             format!(" [Pto: {}]", prompt.remote_port)
         };
 
-        let prompt_header: Vec<u16> = format!("🚨 [ALERTA: {}{}] ({})\0", prompt.process_name, pto_str, origin_str).encode_utf16().collect();
+        let scope_badge = match prompt.network_scope {
+            firewallx_ipc::NetworkScope::Loopback => "🔄 [LOCAL 127.0.0.1]",
+            firewallx_ipc::NetworkScope::LocalNetwork => "🏢 [RED INTERNA / LAN]",
+            firewallx_ipc::NetworkScope::Internet => "🌐 [INTERNET EXTERNO / WAN]",
+        };
+
+        let prompt_header: Vec<u16> = format!("🚨 {} - {}{} ({})\0", scope_badge, prompt.process_name, pto_str, origin_str).encode_utf16().collect();
         let wide_prompt_block: Vec<u16> = "🛑 [1] BLOQUEAR AHORA\0".encode_utf16().collect();
         let wide_prompt_5m: Vec<u16> = "⏱️ [2] Permitir 5 Minutos\0".encode_utf16().collect();
         let wide_prompt_15m: Vec<u16> = "⏱️ [3] Permitir 15 Minutos\0".encode_utf16().collect();
