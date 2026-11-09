@@ -93,6 +93,7 @@ fn ensure_daemon_running() {
 
 fn open_tui_console() {
     unsafe {
+        // 1. Buscar si la ventana ya existe por título exacto o parcial
         let wide_title: Vec<u16> = "FIREWALLx - Cortafuegos Soberano Windows 11".encode_utf16().chain(std::iter::once(0)).collect();
         if let Ok(hwnd) = FindWindowW(PCWSTR::null(), PCWSTR(wide_title.as_ptr())) {
             if !hwnd.0.is_null() {
@@ -103,9 +104,21 @@ fn open_tui_console() {
         }
     }
 
+    // 2. Si no está abierta o está en segundo plano, abrirla en una ventana de terminal dedicada
     let tui_path = get_executable_path("firewallx-tui.exe");
     if tui_path.exists() {
-        let _ = Command::new(&tui_path).spawn();
+        let tui_str = tui_path.to_string_lossy().to_string();
+        // Intentar primero con Windows Terminal (wt) para pestañas e interfaz rica
+        let wt_spawn = Command::new("cmd")
+            .args(["/c", "start", "wt", "-w", "0", "nt", "--title", "FIREWALLx - Cortafuegos Soberano Windows 11", &tui_str])
+            .spawn();
+
+        if wt_spawn.is_err() {
+            // Alternativa nativa en consola estándar de Windows
+            let _ = Command::new("cmd")
+                .args(["/c", "start", "FIREWALLx - Cortafuegos Soberano Windows 11", &tui_str])
+                .spawn();
+        }
     }
 }
 

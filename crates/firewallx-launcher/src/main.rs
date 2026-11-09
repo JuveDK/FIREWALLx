@@ -195,19 +195,17 @@ fn main() {
 
     // 4. Lanzar y ceder el control de la consola actual a la TUI interactiva
     println!("[*] Lanzando interfaz interactiva...");
-    let mut child = match Command::new(&tui_exe)
-        .current_dir(tui_exe.parent().unwrap_or(&base))
+    let mut child = match Command::new("cmd")
+        .args(["/c", "start", "wt", "-w", "0", "nt", "--title", "FIREWALLx - Cortafuegos Soberano Windows 11", &tui_exe.to_string_lossy()])
         .spawn()
     {
-        Ok(c) => c,
-        Err(e) => {
-            show_error_dialog(
-                "FIREWALLx — Error de Consola",
-                &format!("No se pudo iniciar la interfaz TUI: {}", e),
-            );
+        Ok(_) => return,
+        Err(_) => {
+            // Si wt (Windows Terminal) falla, lanzar directamente con cmd start estándar
+            let _ = Command::new("cmd")
+                .args(["/c", "start", "FIREWALLx - Cortafuegos Soberano Windows 11", &tui_exe.to_string_lossy()])
+                .spawn();
             return;
         }
     };
-
-    let _ = child.wait();
 }
