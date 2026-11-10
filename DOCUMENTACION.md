@@ -100,8 +100,20 @@ Los procesos críticos del SO (svchost, services, smss, csrss, wininit, spoolsv,
 ### 6.8 Trazabilidad Multicapa de Filtros WFP y Erradicación de Huérfanos
 Las reglas de aplicación y puertos operan a través de múltiples capas del kernel simultáneamente (ej. 4 capas ALE para IPv4/IPv6 en Connect y Accept, y hasta 4 capas de transporte para puertos). El motor `WfpEngine` implementa un registro atómico `rule_filters: Mutex<HashMap<u64, Vec<u64>>>` que mapea el ID principal con la totalidad de los subfiltros instalados. De este modo, la expiración o eliminación manual de una regla revoca íntegramente todos sus filtros en el kernel WFP sin dejar residuos fantasma en memoria.
 
-### 6.9 Persistencia de Estadísticas entre Reinicios
-Los contadores acumulados (paquetes inspeccionados, permitidos, bloqueados, telemetría) se persisten en `config/stats.json` cada 30 segundos. Al reiniciar el demonio, los contadores continúan desde el último valor guardado. El reset manual desde la TUI también actualiza el archivo inmediatamente.
+### 6.10 Clasificación del Alcance de Red (LAN vs Internet Pública)
+Para evitar errores humanos al autorizar o bloquear tráfico, cada solicitud es analizada y clasificada antes de presentarse al usuario:
+* **`🏠 Local (Loopback)`:** Tráfico interno de la máquina (`127.0.0.1`, `::1`).
+* **`🏢 Red Interna (LAN Privada)`:** Conexiones hacia o desde dispositivos de la red local (IPv4 `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, Multicast e IPv6 Unique Local `fc00::/7` / Link-Local `fe80::/10`). Destacado en color verde en la interfaz.
+* **`🌐 Internet Externa (WAN Pública)`:** Salida directa hacia servidores o servicios de Internet público. Destacado con código de alerta ámbar/rojo.
+
+### 6.11 Flujo Unificado de Alertas: Cero Modales Emergentes en Windows
+* **Extirpación de `MessageBoxW`:** Se eliminaron las ventanas emergentes nativas bloqueantes de Windows que quedaban detrás de la barra de tareas o desordenaban el escritorio.
+* **Integración Notificación ➔ Terminal (TUI):** Cuando una aplicación desconocida conecta, Windows muestra únicamente un aviso informativo no intrusivo en la bandeja del sistema. Al hacer clic sobre él, enfoca inmediatamente la consola interactiva (o la abre automáticamente en Windows Terminal / consola propia si estaba cerrada/en segundo plano).
+* **Persistencia e Hidratación de Alertas en Demonio:** Las alertas pendientes no se pierden si la consola TUI estaba cerrada; el demonio las almacena en memoria de kernel (`pending_prompts`) y las inyecta inmediatamente al abrir la TUI (`GetStatus`), desplegando el modal interactivo con todas las decisiones pendientes.
+
+### 6.12 Inicio Automático con Privilegios Máximos (Zero-UAC)
+* Mediante el script `CONFIGURAR_INICIO_AUTOMATICO.bat`, FIREWALLx se registra en el Programador de Tareas de Windows como `FIREWALLx_Autostart` bajo el nivel de ejecución `HighestAvailable`.
+* Esto garantiza que el demonio y el cortafuegos tomen el control del kernel WFP desde el arranque absoluto del sistema sin mostrar el diálogo de confirmación UAC de Windows cada vez.
 
 ---
 
@@ -109,24 +121,28 @@ Los contadores acumulados (paquetes inspeccionados, permitidos, bloqueados, tele
 
 ```text
 FIREWALLx/
-├── Cargo.toml                  # Configuración del workspace modular
-├── DOCUMENTACION.md            # Documentación técnica del sistema
-├── MAPA_DEL_PROYECTO.md        # Mapa de ruta y seguimiento de tareas
-├── AUDITORIA_Y_FALLAS.md       # Auditoría técnica integral y fallas detectadas para endurecimiento
-├── run.bat                     # Lanzador rápido (lanza daemon+tray ocultos, TUI en consola propia)
-├── INICIAR_FIREWALLX.bat       # Alias del lanzador
-├── start.ps1                   # Script PowerShell auxiliar de lanzamiento
+├── Cargo.toml                       # Configuración del workspace modular
+├── FIREWALLx.exe                    # Lanzador unificado de arranque oficial
+├── DOCUMENTACION.md                 # Documentación técnica del sistema
+├── MANUAL_DE_USUARIO_TUI.md         # Guía de uso de la interfaz de consola
+├── MAPA_DEL_PROYECTO.md             # Atlas arquitectónico y mapa de componentes
+├── AUDITORIA_Y_FALLAS.md            # Auditoría técnica integral y fallas detectadas
+├── CONFIGURAR_INICIO_AUTOMATICO.bat # Instalador de arranque automático Zero-UAC
+├── INICIAR_FIREWALLX.bat            # Script de inicio manual con elevación
+├── run.bat                          # Lanzador rápido
 ├── config/
-│   ├── rules.json              # Reglas persistidas de apps, puertos e IPs
-│   └── stats.json              # Estadísticas acumuladas (auto-persistidas cada 30s)
+│   ├── rules.json                   # Reglas persistidas de apps, puertos e IPs
+│   ├── stats.json                   # Estadísticas acumuladas (auto-persistidas cada 30s)
+│   └── api_tickets.json             # Tickets de acceso de clientes API externos
 └── crates/
-    ├── firewallx-telemetry/    # Firmas, dominios, IPs, Service SIDs y listas de telemetría
-    ├── firewallx-ipc/          # Protocolo y transporte Named Pipes cliente-servidor
-    ├── firewallx-core/         # Motor de filtrado WFP, almacén de reglas, SHA-256 y expiración
-    ├── firewallx-sniffer/      # Verificador profundo de paquetes bajo demanda (DNS/SNI)
-    ├── firewallx-daemon/       # Demonio de Windows / Servicio en segundo plano
-    ├── firewallx-tui/          # Interfaz de usuario interactiva en terminal (Ratatui con ratón)
-    └── firewallx-tray/         # Monitor en la bandeja del sistema
+    ├── firewallx-launcher/          # Lanzador oficial con elevación y detección de binarios
+    ├── firewallx-telemetry/         # Firmas, dominios, IPs, Service SIDs y listas de telemetría
+    ├── firewallx-ipc/               # Protocolo y transporte Named Pipes (NetworkScope, IPC framing)
+    ├── firewallx-core/              # Motor WFP en kernel, almacén de reglas, SHA-256 y expiración
+    ├── firewallx-sniffer/           # Verificador profundo de paquetes bajo demanda (DNS/SNI/QUIC)
+    ├── firewallx-daemon/            # Demonio supervisor de Windows (WFP, Named Pipes, REST)
+    ├── firewallx-tui/               # Interfaz interactiva de consola (Ratatui, ratón y modales)
+    └── firewallx-tray/              # Centinela en bandeja de sistema (Notificaciones e inicio de TUI)
 ```
 
 ---

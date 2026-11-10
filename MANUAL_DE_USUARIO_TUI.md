@@ -114,13 +114,14 @@ Auditoría forense de tráfico en tiempo real.
 
 ## 5. Modal de Decisión: Nueva Aplicación Detectada
 
-Cuando una aplicación intenta conectarse por primera vez y no tiene regla previa, la consola congela la vista y levanta este modal limpio y claro:
+Cuando una aplicación intenta conectarse por primera vez y no tiene regla previa, la consola congela la vista y levanta este modal limpio y claro, indicando de forma explícita el **tipo y alcance de red** para evitar errores:
 
 ```text
 ╔═ [!] ALERTA DE CONEXIÓN - FIREWALLx ═══════════════════════════════════════════════════╗
+║ Alcance de Red: 🌐 RED EXTERNA / INTERNET PÚBLICA (Salida directa a la WAN)            ║
 ║ Aplicación: spotify.exe (PID: 9480)                                                    ║
 ║ Ruta: C:\Users\Admin\AppData\Roaming\Spotify\spotify.exe                               ║
-║ Destino: 35.186.224.25:443 | Protocolo: TCP                                            ║
+║ Destino: 35.186.224.25:443 | Protocolo: TCP | Origen: 👤 Manual de Usuario            ║
 ║                                                                                        ║
 ║ --- Seleccione una acción [1] / [2] / [3] / [4] o [ESC] para posponer ---               ║
 ║ ┌────────────────────┬────────────────────┬────────────────────┬─────────────────────┐ ║
@@ -128,6 +129,16 @@ Cuando una aplicación intenta conectarse por primera vez y no tiene regla previ
 ║ └────────────────────┴────────────────────┴────────────────────┴─────────────────────┘ ║
 ╚════════════════════════════════════════════════════════════════════════════════════════╝
 ```
+
+### Etiquetas de Alcance de Red:
+1. **`🔄 RED LOCAL / LOOPBACK` (Cian):** Tráfico interno exclusivo de esta máquina (`127.0.0.1` / `::1`).
+2. **`🏢 RED INTERNA / LAN PRIVADA` (Verde):** Conexión con dispositivos dentro de tu red local o WiFi (`192.168.x.x`, `10.x.x.x`, subredes privadas).
+3. **`🌐 RED EXTERNA / INTERNET PÚBLICA` (Rojo/Ámbar):** Conexión directa hacia servidores públicos en la nube/Internet.
+
+### Integración con las Notificaciones de Windows:
+* Las molestas ventanas emergentes superpuestas de Windows han sido eliminadas.
+* Ahora, al hacer clic en el globo de notificación de Windows (junto al reloj) o sobre el icono de FIREWALLx, se abre o restaura inmediatamente esta consola con el modal listo para responder.
+* Si la consola estaba cerrada en segundo plano, el sistema recupera automáticamente todas las alertas acumuladas en el demonio y las presenta una a una en orden de llegada.
 
 ### ¿Qué hace cada botón del modal?
 

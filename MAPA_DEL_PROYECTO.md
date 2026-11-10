@@ -58,13 +58,14 @@
 
 | Crate | Binario / Lib | Rol Principal en el Ecosistema | Componentes Internos Clave |
 | :--- | :--- | :--- | :--- |
+| [`firewallx-launcher`](file:///d:/PROYECTOS%20IA/FIREWALLx/crates/firewallx-launcher) | `FIREWALLx.exe` | Lanzador maestro con UAC elevation, validación de componentes y arranque coordinado. | Elevación por token, spin-lock Named Pipe, arranque de TUI y demonio. |
 | [`firewallx-core`](file:///d:/PROYECTOS%20IA/FIREWALLx/crates/firewallx-core) | Librería de Dominio | Núcleo de control de firewall, integración FFI con WFP, auditor de sockets y gestión de reglas. | `WfpEngine`, `RuleStore`, `NetMonitor`, `ApiTicketStore`, `CoreEngine`. |
-| [`firewallx-daemon`](file:///d:/PROYECTOS%20IA/FIREWALLx/crates/firewallx-daemon) | `firewallx-daemon.exe` | Proceso servicio supervisor, servidor Named Pipe IPC, servidor REST local y temporizadores. | `main.rs`, `rest_server.rs`, bucle de auditoría periódica (500ms), ticker de auto-expiración (1s). |
-| [`firewallx-tui`](file:///d:/PROYECTOS%20IA/FIREWALLx/crates/firewallx-tui) | `firewallx-tui.exe` | Interfaz interactiva de consola enriquecida con soporte de ratón nativo y cola de modales. | `app.rs` (estado y `VecDeque`), `ui.rs` (render), `mouse.rs` (hit-testing de áreas), actor IPC. |
-| [`firewallx-tray`](file:///d:/PROYECTOS%20IA/FIREWALLx/crates/firewallx-tray) | `firewallx-tray.exe` | Centinela de escritorio en área de notificación Win32 (al lado del reloj) sin ventana de consola. | Bucle Win32 puro, menú contextual dinámico, listener de eventos IPC en segundo plano. |
+| [`firewallx-daemon`](file:///d:/PROYECTOS%20IA/FIREWALLx/crates/firewallx-daemon) | `firewallx-daemon.exe` | Proceso servicio supervisor, servidor Named Pipe IPC, servidor REST local y temporizadores. | `main.rs`, `rest_server.rs`, bucle de auditoría periódica (500ms), ticker de auto-expiración (1s), persistencia `pending_prompts`. |
+| [`firewallx-tui`](file:///d:/PROYECTOS%20IA/FIREWALLx/crates/firewallx-tui) | `firewallx-tui.exe` | Interfaz interactiva de consola enriquecida con soporte de ratón nativo y cola de modales. | `app.rs` (estado y `VecDeque`), `ui.rs` (render y `NetworkScope`), `mouse.rs` (hit-testing de áreas), actor IPC. |
+| [`firewallx-tray`](file:///d:/PROYECTOS%20IA/FIREWALLx/crates/firewallx-tray) | `firewallx-tray.exe` | Centinela de escritorio en área de notificación Win32 (al lado del reloj) sin ventana de consola. | Bucle Win32 puro, menú contextual dinámico, listener de eventos IPC, disparador de consola TUI. |
 | [`firewallx-sniffer`](file:///d:/PROYECTOS%20IA/FIREWALLx/crates/firewallx-sniffer) | Librería | Auditor pasivo e inspector profundo de protocolos L3/L4 y L7 bajo demanda (0% CPU en reposo). | Parsers para IPv4/IPv6, TCP, UDP, DNS (53), TLS SNI (443) y HTTP/3 QUIC Initial (443). |
 | [`firewallx-telemetry`](file:///d:/PROYECTOS%20IA/FIREWALLx/crates/firewallx-telemetry) | Librería | Base de conocimiento de telemetría de Windows 11, Service SIDs, CIDRs Azure y evasión DoH/DoT. | Perfiles (`Balanced`, `Aggressive`, `TotalIsolation`, `Disabled`), catálogos de endpoints y resolutores. |
-| [`firewallx-ipc`](file:///d:/PROYECTOS%20IA/FIREWALLx/crates/firewallx-ipc) | Librería | Tipos de datos compartidos y transporte de bajo nivel con Named Pipes. | `IpcRequest`, `IpcResponse`, `IpcNotification`, `IpcServerMessage`, enmarcado Big-Endian 4-bytes. |
+| [`firewallx-ipc`](file:///d:/PROYECTOS%20IA/FIREWALLx/crates/firewallx-ipc) | Librería | Tipos de datos compartidos y transporte de bajo nivel con Named Pipes. | `NetworkScope` (`Loopback`, `LocalNetwork`, `Internet`), `IpcRequest`, `IpcResponse`, `IpcNotification`, `IpcServerMessage`. |
 
 ---
 
