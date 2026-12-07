@@ -25,15 +25,16 @@ impl DnsParser {
                 break;
             }
             pos += 1;
-            if pos + len > payload.len() {
+            let next_pos = pos.checked_add(len)?;
+            if next_pos > payload.len() {
                 return None;
             }
-            if let Ok(part) = std::str::from_utf8(&payload[pos..pos + len]) {
+            if let Ok(part) = std::str::from_utf8(&payload[pos..next_pos]) {
                 domain_parts.push(part);
             } else {
                 return None;
             }
-            pos += len;
+            pos = next_pos;
         }
 
         if domain_parts.is_empty() {

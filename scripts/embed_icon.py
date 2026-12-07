@@ -107,6 +107,9 @@ if __name__ == "__main__":
     ico = os.path.join(base_dir, "assets", "firewallx.ico")
 
     targets = [
+        os.path.join(base_dir, "FIREWALLx.exe"),
+        os.path.join(base_dir, "target", "release", "FIREWALLx.exe"),
+        os.path.join(base_dir, "target", "release", "firewallx-launcher.exe"),
         os.path.join(base_dir, "target", "release", "firewallx-tui.exe"),
         os.path.join(base_dir, "target", "release", "firewallx-daemon.exe"),
         os.path.join(base_dir, "target", "release", "firewallx-tray.exe"),

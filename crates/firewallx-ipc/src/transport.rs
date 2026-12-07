@@ -1,16 +1,66 @@
+use std::ffi::c_void;
 use tokio::net::windows::named_pipe::{ClientOptions, ServerOptions, NamedPipeServer, NamedPipeClient};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use anyhow::{Context, Result};
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{BOOL, HLOCAL, LocalFree};
+use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+use windows::Win32::Security::Authorization::{
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
 use crate::{IpcRequest, IpcResponse, IpcNotification, IpcServerMessage};
 
 pub struct IpcServerHelper;
 
 impl IpcServerHelper {
+    /// Crea una instancia del Named Pipe Server rechazando clientes remotos (`reject_remote_clients(true)`)
+    /// y aplicando un Security Descriptor local que permite conectar tanto a procesos elevados (High)
+    /// como a `firewallx-tray.exe` / menú contextual del mismo usuario en integridad Media (`S:(ML;;NW;;;ME)`).
     pub fn create_pipe_server(pipe_name: &str) -> Result<NamedPipeServer> {
-        ServerOptions::new()
-            .first_pipe_instance(false)
+        let mut opts = ServerOptions::new();
+        opts.first_pipe_instance(false)
             .max_instances(16)
-            .create(pipe_name)
+            .reject_remote_clients(true);
+
+        // SDDL local: SYSTEM + Administrators (Full), Authenticated Users (Read/Write local),
+        // Mandatory Label Medium Integrity (permite tray/menú contextual no elevados sin ERROR_ACCESS_DENIED).
+        let sddl: Vec<u16> = "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)S:(ML;;NW;;;ME)\0"
+            .encode_utf16()
+            .collect();
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+
+        // SAFETY: `sddl` es UTF-16 terminado en nulo; `sd` se libera con `LocalFree` antes de retornar.
+        let sd_ok = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                PCWSTR(sddl.as_ptr()),
+                SDDL_REVISION_1,
+                &mut sd,
+                None,
+            )
+            .is_ok()
+                && !sd.0.is_null()
+        };
+
+        if sd_ok {
+            let mut sa = SECURITY_ATTRIBUTES {
+                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: sd.0,
+                bInheritHandle: BOOL(0),
+            };
+            // SAFETY: `sa` y `sd.0` permanecen válidos durante `create_with_security_attributes_raw`.
+            let created = unsafe {
+                opts.create_with_security_attributes_raw(
+                    pipe_name,
+                    &mut sa as *mut SECURITY_ATTRIBUTES as *mut c_void,
+                )
+            };
+            unsafe {
+                let _ = LocalFree(HLOCAL(sd.0));
+            }
+            return created.context("Fallo al crear Named Pipe Server con Security Descriptor local");
+        }
+
+        opts.create(pipe_name)
             .context("Fallo al crear Named Pipe Server")
     }
 

@@ -38,6 +38,7 @@ impl Http3QuicParser {
             return None;
         }
 
+        let mut found_domain: Option<&str> = None;
         for i in 0..(len.saturating_sub(10)) {
             // Extensión SNI en TLS: 0x00, 0x00 seguido por longitud de extensión
             if payload[i] == 0x00 && payload[i + 1] == 0x00 {
@@ -51,7 +52,8 @@ impl Http3QuicParser {
                         if name_end <= len {
                             if let Ok(domain) = std::str::from_utf8(&payload[name_start..name_end]) {
                                 if domain.contains('.') && domain.chars().all(|c| c.is_alphanumeric() || c == '.' || c == '-') {
-                                    return Some(domain.to_string());
+                                    found_domain = Some(domain);
+                                    break;
                                 }
                             }
                         }
@@ -59,7 +61,7 @@ impl Http3QuicParser {
                 }
             }
         }
-        None
+        found_domain.map(str::to_owned)
     }
 }
 

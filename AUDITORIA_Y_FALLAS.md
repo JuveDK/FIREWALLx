@@ -177,6 +177,69 @@ Todas las fases han sido ejecutadas y validadas con 100% de éxito:
   ├─► 4. Respuesta a tiempo cero (0ms): en cuanto la app intenta el socket, el daemon le otorga de inmediato el permiso WFP evitando que se cancele por timeout interno (1 a 3 segundos de vida).
   ├─► 5. Auto-cierre instantáneo: otorgado el permiso a la app detectada, el sistema desarma la ventana de inmediato protegiendo las demás aplicaciones.
   ├─► 6. Notificaciones en globo de Windows (balloon notifications) informando activación, concesión y cancelación.
+
+[FASE 8: Sincronización Dinámica WFP en Caliente y Herencia de Suites] ─── [COMPLETADA ✅]
+  ├─► 1. Sincronización WFP en Caliente (On-the-Fly Kernel Sync):
+        - Resuelto el desajuste entre permisos de Firewallx y filtros del kernel de Windows WFP.
+        - En cuanto un proceso intenta conectar y coincide con una regla activa (directa o heredada) que carezca de filtro en el kernel, el demonio inyecta instantáneamente el filtro ALE Permit en WFP (0ms delay) y persiste la regla derivada.
+  ├─► 2. Herencia Inteligente de Suites (App Tree Inheritance):
+        - Detección de árboles de directorio para suites multiproceso (LM Studio -> lms.exe, node.exe, deno.exe; Antigravity -> language_server.exe; Opera -> subinstaladores en temp).
+        - Exclusión estricta de raíces genéricas (Windows, Archivos de Programa, Descargas, Escritorio) para prevenir escalada indebida de privilegios.
+  ├─► 3. Corrección de Congestión en el Verificador (Sniffer):
+        - Eliminada la emisión masiva de sockets ESTABLISHED redundantes en cada tick.
+        - Modificado `notif_forwarder` IPC para tolerar `RecvError::Lagged` sin abortar la tarea.
+        - Desacoplados paquetes sniffeados con `try_send` y buffers ampliados a 512/32 items.
+  └─► 4. 26/26 pruebas unitarias aprobadas al 100% en el workspace.
+
+[FASE 9: Soporte Integral ICMP, Permisos de Puerto en Kernel y Blindaje de Subsistema Windows] ─── [COMPLETADA ✅]
+  ├─► 1. Inyección Integral de ICMP en Kernel WFP (IPv4 proto 1 e IPv6 proto 58):
+        - Implementado `add_icmp_permit_filters()` en capas ALE y Transporte con peso 10.
+        - Resuelto el fallo de ping ("Error general"), diagnóstico de red, Traceroute y Path MTU Discovery (PMTU Type 3 Code 4 para evitar cuelgues TCP).
+        - Asegurada la auto-configuración y descubrimiento de vecinos (NDP) en IPv6.
+        - Añadida regla ICMP por defecto en `rules.json` y `init_defaults`.
+  ├─► 2. Motor de Permisos de Puerto en Kernel WFP (ALE + Transporte):
+        - Implementados `add_port_permit_filter` y `add_port_range_permit_filter` con peso 12 (capas ALE_AUTH_CONNECT/RECV_ACCEPT y Transporte).
+        - Restauración de filtros de puertos Permit al arrancar el demonio (`CoreEngine::new`), activando puertos críticos como DNS 53, HTTP 80, HTTPS 443, DHCP 67-68 y NTP 123.
+        - Integrada la verificación de `find_matching_port_rule` en `check_packet` para paquetes inspeccionados por el verificador.
+  ├─► 3. Blindaje de Conexiones del Demonio con Procesos Críticos de Windows:
+        - Incorporados `lsass.exe`, `sihost.exe`, `fontdrvhost.exe`, `dwm.exe`, `WmiPrvSE.exe` y `ntoskrnl.exe` en `add_system_exempt_permits` (peso 10).
+        - Evitada la caída de comprobación de revocación de certificados Schannel TLS (`CRYPT_E_REVOCATION_OFFLINE`) al garantizar salida HTTP 80 para CRL/OCSP y autenticación local.
+  └─► 4. 27/27 pruebas unitarias aprobadas al 100% en el workspace.
+
+[FASE 10: Protocolos de Infraestructura del Stack IP + Corrección de Regresión] ─── [COMPLETADA ✅]
+  ├─► 1. `add_core_protocol_permits()` (peso 10, ALE + Transporte, IPv4/IPv6):
+        ICMPv4(1), ICMPv6(58), IGMP(2), GRE(47), ESP(50), AH(51), OSPF(89), PIM(103), VRRP(112), SCTP(132)
+        + UDP DHCP 67-68, DHCPv6 546-547, IKE 500, NAT-T 4500.
+  ├─► 2. ARP: capa 2 (Ethernet), no transita por las capas IP de WFP → FIREWALLx nunca lo filtra.
+  ├─► 3. REGRESIÓN CORREGIDA: las reglas Allow por puerto (80/443/53) ya NO se inyectan como Permit global
+        en kernel (peso 12 anulaba el control por app y el Default-Deny de Lista Blanca). Solo Block por puerto va al kernel.
+  ├─► 4. Verificador: etiqueta IGMP, GRE, ESP, AH, ICMPv6, OSPF, PIM, VRRP, SCTP, IP-in-IP, 6in4.
+  └─► 5. 27/27 pruebas aprobadas.
+
+[FASE 11: Reparación Forense de Conectividad Windows, DNS/ICMP y LM Studio Model Search] ─── [COMPLETADA ✅]
+  ├─► 1. Limpieza y Blindaje de Procesos Troncales de Windows (`rules.json`, `rules.rs`, `main.rs`, `net_monitor.rs`):
+        - Eliminados bloqueos explícitos (Peso 15 > Peso 10) sobre `svchost.exe` (Dnscache / CryptSvc), `lsass.exe` (Schannel TLS), `services.exe`, `wininit.exe`, `spoolsv.exe` y `explorer.exe`.
+        - Guardia inquebrantable en `RuleStore::load`, `RuleStore::add_app_rule` e IPC (`AddAppRule`, `UpdateAppRule`, `QuickBlockApp`) para impedir que un proceso del núcleo de Windows vuelva a ser bloqueado.
+  ├─► 2. Corrección de Envenenamiento de `C:\Windows\System32` en `find_app_suite_rule` (`rules.rs`):
+        - Corregida la evaluación de `is_generic` que permitía que `C:\Windows\System32` actuara como carpeta de suite heredable.
+        - Añadida herencia de suite para binarios de LM Studio en `%USERPROFILE%\.lmstudio\bin\lms.exe`.
+  ├─► 3. Desbloqueo de Resolvers DNS Públicos (`8.8.8.8`, `1.1.1.1`, `9.9.9.9`) en `firewallx-telemetry` y `wfp.rs`:
+        - En los perfiles `Balanced` y `Aggressive` ya no se bloquea la IP completa en capa de transporte (que mataba el DNS estándar UDP/TCP 53 y el ping hacia `8.8.8.8` / `1.1.1.1`, bloqueando el DNS interno de Chromium/Electron/LM Studio).
+        - El filtrado anti-DoH se mantiene por dominio SNI (`DOH_RESOLVER_DOMAINS`) y TCP 853 (DoT), reservando el bloqueo por IP completa para el perfil `StrictIsolated`.
+  ├─► 4. Corrección de Corte de Sockets en el Arranque (`crates/firewallx-core/src/lib.rs`):
+        - `CoreEngine::new` ahora solo corta conexiones activas de aplicaciones con `RuleAction::Block` (antes cortaba por error las de `RuleAction::Allow`).
+  └─► 5. Sincronización Total de Binarios (`build.ps1` y `scripts/embed_icon.py`):
+        - Actualización automática de `FIREWALLx.exe` en la raíz del proyecto además de `target\release\`.
+
+[FASE 12: Persistencia de Modo/Telemetría, Limpieza Dinámica WFP y Herencia VPN-Only] ─── [COMPLETADA ✅]
+  ├─► 1. Herencia y Actualización Estricta de `vpn_only` (`main.rs`):
+        - El Auto-Sync de suites y `UpdateAppRule` ahora invocan `add_app_permit_vpn_only_filter` cuando `vpn_only == true` y recrean el filtro si cambia el flag VPN.
+  ├─► 2. Persistencia de Configuración Operativa (`config/settings.json` en `lib.rs` y `main.rs`):
+        - El Modo de Firewall (`Interactive`, `WhitelistStrict`, `Permissive`), el Perfil de Telemetría y el Modo Silencioso se guardan automáticamente y se restauran al iniciar el demonio (aplicando el filtro Default-Deny en WFP si estaba en `WhitelistStrict`).
+  ├─► 3. Limpieza en Caliente de Filtros WFP de Telemetría (`wfp.rs`):
+        - Rastreo en `telemetry_filter_ids` y método `clear_telemetry_blocks()` que elimina del kernel todos los filtros CIDR/IP previos al cambiar de perfil o pasar a `Off`.
+  └─► 4. 28/28 pruebas unitarias aprobadas al 100% en el workspace.
 ```
+
 
 

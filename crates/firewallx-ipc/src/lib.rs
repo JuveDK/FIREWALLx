@@ -279,6 +279,8 @@ pub struct ActiveConnectionInfo {
     pub pid: u32,
     pub process_name: String,
     pub state: String,
+    #[serde(default)]
+    pub process_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -321,6 +323,21 @@ pub struct ApiTicketRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IntegrityWarningInfo {
+    pub app_name: String,
+    pub exe_path: String,
+    pub expected_hash: String,
+    pub current_hash: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExpiredRuleNotice {
+    pub app_name: String,
+    pub exe_path: String,
+    pub expired_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum IpcRequest {
     GetStatus,
     GetRules,
@@ -349,8 +366,23 @@ pub enum IpcRequest {
     QuickBlockIp(String),
     QuickBlockPort(u16),
     QuickBlockApp(String),
+    QuickAllowApp(String),
+    TerminateConnection {
+        pid: u32,
+        remote_addr: Option<String>,
+    },
     UpdateAppHash(String),
     ClearStats,
+    /// Devuelve el historial reciente de paquetes capturados por el verificador (hasta 200)
+    GetRecentPackets,
+    /// Resetea todas las colas de alertas pendientes, buffer del verificador y estadísticas acumuladas
+    ResetQueuesAndStats,
+    /// Descarta un aviso de regla temporal expirada ya leído por el usuario
+    DismissExpiredNotice {
+        exe_path: Option<String>,
+    },
+    /// Encola un prompt interactivo manual para una aplicación específica (ej. desde el menú contextual)
+    QueueManualPrompt { path: String },
     /// Arma la ventana de autorización automática para la próxima app detectada
     ArmNextApp {
         grant_duration_seconds: u64, // Duración que tendrá la regla de la app (máx 3600s / 1 hora)
@@ -390,6 +422,12 @@ pub enum IpcResponse {
         stats: SystemStats,
         #[serde(default)]
         pending_prompts: Vec<AppPrompt>,
+        #[serde(default)]
+        pending_integrity_warnings: Vec<IntegrityWarningInfo>,
+        #[serde(default)]
+        pending_ticket_prompts: Vec<ApiTicketRequest>,
+        #[serde(default)]
+        pending_expired_notices: Vec<ExpiredRuleNotice>,
     },
     Rules {
         app_rules: Vec<AppRule>,
@@ -398,6 +436,7 @@ pub enum IpcResponse {
         service_rules: Vec<ServiceRule>,
     },
     ActiveConnections(Vec<ActiveConnectionInfo>),
+    RecentPackets(Vec<CapturedPacket>),
     ApiTicketGranted(ApiTicket),
     ApiTicketDenied(String),
     ApiTicketList(Vec<ApiTicket>),
@@ -410,6 +449,7 @@ pub enum IpcResponse {
 pub enum IpcNotification {
     NewAppPrompt(AppPrompt),
     PacketSniffed(CapturedPacket),
+    SnifferStateChanged(bool),
     TelemetryDropped {
         ip: String,
         domain: Option<String>,
@@ -443,6 +483,14 @@ pub enum IpcNotification {
         prompt_id: u64,
         process_path: String,
     },
+    IntegrityResolved {
+        exe_path: String,
+    },
+    ApiTicketResolved {
+        request_id: String,
+    },
+    /// Notifica a todos los clientes (TUI/Tray) que las colas pendientes y el buffer fueron reseteados
+    QueuesCleared,
     // Eventos de Tickets de API
     ApiTicketPrompt(ApiTicketRequest),
     ApiTicketRevoked {
@@ -463,6 +511,101 @@ pub enum IpcServerMessage {
 
 pub mod transport;
 pub use transport::{IpcServerHelper, IpcClientHelper};
+
+/// Guardia RAII de instancia única basada en Mutex nombrado de Windows.
+/// Impide ejecutar múltiples instancias simultáneas del mismo binario (daemon, tray, tui, launcher).
+pub struct SingleInstanceGuard {
+    handle: windows::Win32::Foundation::HANDLE,
+}
+
+// SAFETY: El HANDLE de un Mutex de kernel Win32 es seguro de mantener durante la vida del proceso.
+unsafe impl Send for SingleInstanceGuard {}
+unsafe impl Sync for SingleInstanceGuard {}
+
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        if !self.handle.is_invalid() && !self.handle.0.is_null() {
+            // SAFETY: handle fue adquirido por CreateMutexW y pertenece exclusivamente a este guard.
+            unsafe {
+                let _ = windows::Win32::Foundation::CloseHandle(self.handle);
+            }
+        }
+    }
+}
+
+impl SingleInstanceGuard {
+    /// Comprueba si ya existe una instancia activa sin adquirir el mutex (útil antes de elevar UAC).
+    pub fn is_already_running(mutex_id: &str) -> bool {
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED};
+        use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+
+        for prefix in ["Global", "Local"] {
+            let wide: Vec<u16> = format!("{}\\{}\0", prefix, mutex_id).encode_utf16().collect();
+            // SAFETY: OpenMutexW recibe una cadena UTF-16 terminada en nulo y cierra el handle si existe.
+            unsafe {
+                match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(wide.as_ptr())) {
+                    Ok(h) => {
+                        let _ = CloseHandle(h);
+                        return true;
+                    }
+                    Err(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() => {
+                        return true;
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
+        false
+    }
+
+    /// Intenta adquirir el mutex de instancia única para `mutex_id`.
+    /// Devuelve `Some(guard)` si esta es la primera instancia, o `None` si ya hay otra en ejecución.
+    pub fn try_acquire(mutex_id: &str) -> Option<Self> {
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS};
+        use windows::Win32::System::Threading::{CreateMutexW, OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+
+        // 1. Verificar primero si ya existe en Global\ o Local\ (incluye detección de instancia elevada)
+        if Self::is_already_running(mutex_id) {
+            return None;
+        }
+
+        let global_name: Vec<u16> = format!("Global\\{}\0", mutex_id).encode_utf16().collect();
+        let local_name: Vec<u16> = format!("Local\\{}\0", mutex_id).encode_utf16().collect();
+
+        // SAFETY: CreateMutexW y OpenMutexW operan con cadenas UTF-16 válidas y cierran handles duplicados.
+        unsafe {
+            match CreateMutexW(None, false, PCWSTR(global_name.as_ptr())) {
+                Ok(h) => {
+                    if GetLastError() == ERROR_ALREADY_EXISTS {
+                        let _ = CloseHandle(h);
+                        return None;
+                    }
+                    return Some(Self { handle: h });
+                }
+                Err(_) => {
+                    // Comprobar nuevamente si falló porque otro proceso elevado lo creó en la carrera
+                    if let Err(oe) = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(global_name.as_ptr())) {
+                        if oe.code() == ERROR_ACCESS_DENIED.to_hresult() {
+                            return None;
+                        }
+                    }
+                }
+            }
+
+            if let Ok(h) = CreateMutexW(None, false, PCWSTR(local_name.as_ptr())) {
+                if GetLastError() == ERROR_ALREADY_EXISTS {
+                    let _ = CloseHandle(h);
+                    return None;
+                }
+                return Some(Self { handle: h });
+            }
+        }
+
+        None
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -536,5 +679,18 @@ mod tests {
         assert_eq!(decoded.ticket_id, "fwx_tkt_123456789abcdef");
         assert_eq!(decoded.scope, ApiScope::FullControl);
         assert!(decoded.expires_at.is_some());
+    }
+
+    #[test]
+    fn test_single_instance_guard_blocks_second_acquire() {
+        let name = format!("FIREWALLx_Test_Mutex_{}", std::process::id());
+        let first = SingleInstanceGuard::try_acquire(&name);
+        assert!(first.is_some(), "La primera adquisición debe tener éxito");
+        assert!(SingleInstanceGuard::is_already_running(&name), "Debe detectar instancia activa");
+        let second = SingleInstanceGuard::try_acquire(&name);
+        assert!(second.is_none(), "La segunda adquisición debe ser rechazada");
+        drop(first);
+        let third = SingleInstanceGuard::try_acquire(&name);
+        assert!(third.is_some(), "Tras liberar el guard, debe permitir nueva adquisición");
     }
 }

@@ -3,4 +3,9 @@
 Cargo.lock
 *.pdb
 *.7z
+*.exe
 .agents/apps_context.json
+.agents/memoriax_snapshot.json
+config/stats.json
+config/settings.json
+config/ui_prefs.json

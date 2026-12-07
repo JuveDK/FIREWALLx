@@ -25,39 +25,42 @@ impl TlsSniParser {
 
         // Skip session_id
         let session_id_len = payload[pos] as usize;
-        pos += 1 + session_id_len;
-        if pos + 2 > payload.len() { return None; }
+        pos = pos.checked_add(1)?.checked_add(session_id_len)?;
+        if pos.checked_add(2)? > payload.len() { return None; }
 
         // Skip cipher_suites
         let cipher_suites_len = u16::from_be_bytes([payload[pos], payload[pos + 1]]) as usize;
-        pos += 2 + cipher_suites_len;
-        if pos + 1 > payload.len() { return None; }
+        pos = pos.checked_add(2)?.checked_add(cipher_suites_len)?;
+        if pos.checked_add(1)? > payload.len() { return None; }
 
         // Skip compression_methods
         let compression_len = payload[pos] as usize;
-        pos += 1 + compression_len;
-        if pos + 2 > payload.len() { return None; }
+        pos = pos.checked_add(1)?.checked_add(compression_len)?;
+        if pos.checked_add(2)? > payload.len() { return None; }
 
         // Extensions
         let extensions_len = u16::from_be_bytes([payload[pos], payload[pos + 1]]) as usize;
-        pos += 2;
-        let extensions_end = (pos + extensions_len).min(payload.len());
+        pos = pos.checked_add(2)?;
+        let extensions_end = pos.saturating_add(extensions_len).min(payload.len());
 
-        while pos + 4 <= extensions_end {
+        let mut found_host: Option<&str> = None;
+        while pos.saturating_add(4) <= extensions_end {
             let ext_type = u16::from_be_bytes([payload[pos], payload[pos + 1]]);
             let ext_len = u16::from_be_bytes([payload[pos + 2], payload[pos + 3]]) as usize;
             pos += 4;
 
             if ext_type == 0 { // server_name extension (SNI)
-                if pos + 5 <= extensions_end {
+                if pos.saturating_add(5) <= extensions_end {
                     // ServerNameList length (2 bytes) + ServerNameType (1 byte: 0 = host_name)
                     let name_type = payload[pos + 2];
                     if name_type == 0 {
                         let name_len = u16::from_be_bytes([payload[pos + 3], payload[pos + 4]]) as usize;
                         let name_start = pos + 5;
-                        if name_start + name_len <= extensions_end {
-                            if let Ok(host) = std::str::from_utf8(&payload[name_start..name_start + name_len]) {
-                                return Some(host.to_string());
+                        if let Some(name_end) = name_start.checked_add(name_len) {
+                            if name_end <= extensions_end {
+                                if let Ok(host) = std::str::from_utf8(&payload[name_start..name_end]) {
+                                    found_host = Some(host);
+                                }
                             }
                         }
                     }
@@ -65,10 +68,10 @@ impl TlsSniParser {
                 break;
             }
 
-            pos += ext_len;
+            pos = pos.saturating_add(ext_len);
         }
 
-        None
+        found_host.map(str::to_owned)
     }
 }
 

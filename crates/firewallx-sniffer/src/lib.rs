@@ -3,6 +3,7 @@ pub mod tls_parser;
 pub mod quic_parser;
 pub mod hex_dump;
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::broadcast;
@@ -16,10 +17,13 @@ pub use tls_parser::TlsSniParser;
 pub use quic_parser::Http3QuicParser;
 pub use hex_dump::format_hex_dump;
 
+const RECENT_PACKETS_CAPACITY: usize = 200;
+
 pub struct PacketSniffer {
     is_active: Arc<AtomicBool>,
     packet_counter: AtomicU64,
     tx: broadcast::Sender<CapturedPacket>,
+    recent_packets: parking_lot::Mutex<VecDeque<CapturedPacket>>,
     telemetry: Arc<parking_lot::RwLock<TelemetryShield>>,
 }
 
@@ -30,12 +34,17 @@ impl PacketSniffer {
             is_active: Arc::new(AtomicBool::new(false)),
             packet_counter: AtomicU64::new(1),
             tx,
+            recent_packets: parking_lot::Mutex::new(VecDeque::with_capacity(RECENT_PACKETS_CAPACITY)),
             telemetry,
         }
     }
 
     pub fn is_active(&self) -> bool {
         self.is_active.load(Ordering::SeqCst)
+    }
+
+    pub fn next_packet_id(&self) -> u64 {
+        self.packet_counter.fetch_add(1, Ordering::Relaxed)
     }
 
     pub fn set_active(&self, active: bool) {
@@ -53,8 +62,26 @@ impl PacketSniffer {
 
     pub fn emit_packet(&self, packet: CapturedPacket) {
         if self.is_active() {
+            {
+                let mut recent = self.recent_packets.lock();
+                if recent.len() >= RECENT_PACKETS_CAPACITY {
+                    recent.pop_front();
+                }
+                recent.push_back(packet.clone());
+            }
             let _ = self.tx.send(packet);
         }
+    }
+
+    pub fn get_recent_packets(&self) -> Vec<CapturedPacket> {
+        self.recent_packets.lock().iter().cloned().collect()
+    }
+
+    pub fn clear_recent_packets(&self) -> usize {
+        let mut recent = self.recent_packets.lock();
+        let len = recent.len();
+        recent.clear();
+        len
     }
 
     pub fn process_raw_ip_packet(&self, raw: &[u8], proc_info: Option<(u32, String, String)>) -> Option<CapturedPacket> {
@@ -98,6 +125,17 @@ impl PacketSniffer {
                         (proto_label, src, dst, udp_payload, Some(s_port), Some(d_port))
                     }
                     1 => ("ICMP", src, dst, payload, None, None),
+                    2 => ("IGMP", src, dst, payload, None, None),
+                    4 => ("IP-in-IP", src, dst, payload, None, None),
+                    41 => ("IPv6-in-IPv4", src, dst, payload, None, None),
+                    47 => ("GRE", src, dst, payload, None, None),
+                    50 => ("IPsec ESP", src, dst, payload, None, None),
+                    51 => ("IPsec AH", src, dst, payload, None, None),
+                    58 => ("ICMPv6", src, dst, payload, None, None),
+                    89 => ("OSPF", src, dst, payload, None, None),
+                    103 => ("PIM", src, dst, payload, None, None),
+                    112 => ("VRRP", src, dst, payload, None, None),
+                    132 => ("SCTP", src, dst, payload, None, None),
                     _ => ("IP", src, dst, payload, None, None),
                 }
             }
@@ -198,5 +236,52 @@ impl PacketSniffer {
 
         self.emit_packet(packet.clone());
         Some(packet)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use firewallx_telemetry::TelemetryProfile;
+
+    fn sample_packet(id: u64) -> CapturedPacket {
+        CapturedPacket {
+            id,
+            timestamp: Utc::now(),
+            protocol: "TCP".to_string(),
+            src_ip: "127.0.0.1".to_string(),
+            src_port: Some(50000),
+            dst_ip: "1.1.1.1".to_string(),
+            dst_port: Some(443),
+            process_id: Some(1234),
+            process_name: Some("test.exe".to_string()),
+            process_path: Some("C:\\test.exe".to_string()),
+            domain_name: None,
+            is_telemetry: false,
+            telemetry_desc: None,
+            payload_preview: None,
+            length: 64,
+            action_taken: "PERMITIDO".to_string(),
+        }
+    }
+
+    #[test]
+    fn recent_packets_ring_buffer_caps_and_clears() {
+        let telemetry = Arc::new(parking_lot::RwLock::new(TelemetryShield::new(TelemetryProfile::Balanced)));
+        let sniffer = PacketSniffer::new(telemetry);
+        sniffer.set_active(true);
+
+        for id in 1..=(RECENT_PACKETS_CAPACITY as u64 + 25) {
+            sniffer.emit_packet(sample_packet(id));
+        }
+
+        let recent = sniffer.get_recent_packets();
+        assert_eq!(recent.len(), RECENT_PACKETS_CAPACITY);
+        assert_eq!(recent.first().unwrap().id, 26);
+        assert_eq!(recent.last().unwrap().id, RECENT_PACKETS_CAPACITY as u64 + 25);
+
+        let cleared = sniffer.clear_recent_packets();
+        assert_eq!(cleared, RECENT_PACKETS_CAPACITY);
+        assert!(sniffer.get_recent_packets().is_empty());
     }
 }

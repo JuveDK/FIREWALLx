@@ -22,6 +22,7 @@ pub struct RestServerState {
     pub sniffer: Arc<PacketSniffer>,
     pub notif_tx: broadcast::Sender<IpcNotification>,
     pub pending_requests: Mutex<HashMap<String, TicketDecisionSender>>,
+    pub pending_ticket_prompts: Mutex<Vec<ApiTicketRequest>>,
 }
 
 pub async fn start_rest_server(
@@ -42,7 +43,7 @@ pub async fn start_rest_server(
     loop {
         match listener.accept().await {
             Ok((mut socket, _remote_addr)) => {
-                let state = state_arc.clone();
+                let state = Arc::clone(&state_arc);
                 tokio::spawn(async move {
                     let mut buf = Vec::with_capacity(4096);
                     let mut temp = [0u8; 2048];
@@ -72,7 +73,7 @@ pub async fn start_rest_server(
                                 if let Some(start) = body_start {
                                     let header_str = String::from_utf8_lossy(&buf[..start]);
                                     for line in header_str.lines() {
-                                        if line.to_lowercase().starts_with("content-length:") {
+                                        if line.get(..15).is_some_and(|p| p.eq_ignore_ascii_case("content-length:")) {
                                             if let Ok(cl) = line[15..].trim().parse::<usize>() {
                                                 content_len = Some(cl);
                                             }
@@ -137,26 +138,26 @@ async fn handle_http_request(raw_req: &str, state: &RestServerState) -> String {
         (raw_req, "")
     };
 
-    let mut auth_token = None;
+    let mut auth_token: Option<&str> = None;
     for line in headers_part.lines().skip(1) {
-        if line.to_lowercase().starts_with("authorization:") {
+        if line.get(..14).is_some_and(|p| p.eq_ignore_ascii_case("authorization:")) {
             let val = line[14..].trim();
-            if val.starts_with("Bearer ") || val.starts_with("bearer ") {
-                auth_token = Some(val[7..].trim().to_string());
+            if val.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("bearer ")) {
+                auth_token = Some(val[7..].trim());
             } else {
-                auth_token = Some(val.to_string());
+                auth_token = Some(val);
             }
         }
     }
 
-    let body = body_part.trim().to_string();
+    let body = body_part.trim();
 
     let clean_path = path.split('?').next().unwrap_or(path);
 
     match (method, clean_path) {
         // 1. Solicitud de Ticket
         ("POST", "/api/v1/auth/request-ticket") => {
-            handle_request_ticket(&body, state).await
+            handle_request_ticket(body, state).await
         }
 
         // 2. Revocación de Ticket propio
@@ -165,7 +166,7 @@ async fn handle_http_request(raw_req: &str, state: &RestServerState) -> String {
                 Some(t) => t,
                 None => return build_response(401, "Unauthorized", r#"{"error": "Token de ticket requerido en Authorization: Bearer <ticket>"}"#),
             };
-            if state.engine.api_tickets.revoke_ticket(&token) {
+            if state.engine.api_tickets.revoke_ticket(token) {
                 build_response(200, "OK", r#"{"status": "revoked", "message": "Ticket revocado con éxito"}"#)
             } else {
                 build_response(404, "Not Found", r#"{"error": "Ticket no encontrado"}"#)
@@ -174,7 +175,7 @@ async fn handle_http_request(raw_req: &str, state: &RestServerState) -> String {
 
         // 3. Métricas y Estadísticas (Requiere ReadOnly o superior)
         ("GET", "/api/v1/stats") | ("GET", "/api/v1/status") => {
-            if let Err(resp) = verify_auth(auth_token.as_deref(), Some(ApiScope::ReadOnly), state) {
+            if let Err(resp) = verify_auth(auth_token, Some(ApiScope::ReadOnly), state) {
                 return resp;
             }
             let stats = state.engine.get_stats();
@@ -204,7 +205,7 @@ async fn handle_http_request(raw_req: &str, state: &RestServerState) -> String {
 
         // 4. Reglas del Firewall (Requiere ReadOnly)
         ("GET", "/api/v1/rules") => {
-            if let Err(resp) = verify_auth(auth_token.as_deref(), Some(ApiScope::ReadOnly), state) {
+            if let Err(resp) = verify_auth(auth_token, Some(ApiScope::ReadOnly), state) {
                 return resp;
             }
             let (app_rules, port_rules, ip_rules, service_rules) = state.engine.rules.read().get_all_rules();
@@ -219,12 +220,12 @@ async fn handle_http_request(raw_req: &str, state: &RestServerState) -> String {
 
         // 5. Bloquear IP Remotamente (Requiere RuleManagement)
         ("POST", "/api/v1/rules/block-ip") => {
-            if let Err(resp) = verify_auth(auth_token.as_deref(), Some(ApiScope::RuleManagement), state) {
+            if let Err(resp) = verify_auth(auth_token, Some(ApiScope::RuleManagement), state) {
                 return resp;
             }
             #[derive(serde::Deserialize)]
             struct BlockIpReq { ip: String }
-            if let Ok(data) = serde_json::from_str::<BlockIpReq>(&body) {
+            if let Ok(data) = serde_json::from_str::<BlockIpReq>(body) {
                 let fid = state.engine.wfp.add_ip_or_cidr_block_filter(&data.ip, firewallx_ipc::RuleDirection::Both).ok().filter(|&id| id > 0);
                 let killed = firewallx_core::NetMonitor::terminate_connections_for_remote_ip(&data.ip);
                 let id = state.engine.rules.write().add_ip_rule(firewallx_ipc::IpRule {
@@ -250,12 +251,12 @@ async fn handle_http_request(raw_req: &str, state: &RestServerState) -> String {
 
         // 6. Alternar Kill Switch (Requiere FullControl)
         ("POST", "/api/v1/killswitch") => {
-            if let Err(resp) = verify_auth(auth_token.as_deref(), Some(ApiScope::FullControl), state) {
+            if let Err(resp) = verify_auth(auth_token, Some(ApiScope::FullControl), state) {
                 return resp;
             }
             #[derive(serde::Deserialize)]
             struct KillSwitchReq { enable: bool }
-            if let Ok(data) = serde_json::from_str::<KillSwitchReq>(&body) {
+            if let Ok(data) = serde_json::from_str::<KillSwitchReq>(body) {
                 let _ = state.engine.set_kill_switch(data.enable);
                 let resp_json = serde_json::json!({ "status": "ok", "kill_switch_active": data.enable });
                 build_response(200, "OK", &resp_json.to_string())
@@ -266,7 +267,7 @@ async fn handle_http_request(raw_req: &str, state: &RestServerState) -> String {
 
         // 7. Lista de Tickets (Requiere FullControl)
         ("GET", "/api/v1/tickets") => {
-            if let Err(resp) = verify_auth(auth_token.as_deref(), Some(ApiScope::FullControl), state) {
+            if let Err(resp) = verify_auth(auth_token, Some(ApiScope::FullControl), state) {
                 return resp;
             }
             let tickets = state.engine.api_tickets.list_tickets();
@@ -313,7 +314,7 @@ async fn handle_request_ticket(body: &str, state: &RestServerState) -> String {
     // Registrar petición pendiente
     state.pending_requests.lock().insert(request_id.clone(), tx);
 
-    // Emitir alerta a la TUI
+    // Emitir alerta a la TUI y persistir en cola para clientes que se abran después
     let prompt = ApiTicketRequest {
         request_id: request_id.clone(),
         client_name: client_name.clone(),
@@ -322,12 +323,14 @@ async fn handle_request_ticket(body: &str, state: &RestServerState) -> String {
         scope,
         timestamp: Utc::now(),
     };
+    state.pending_ticket_prompts.lock().push(prompt.clone());
     let _ = state.notif_tx.send(IpcNotification::ApiTicketPrompt(prompt));
     info!("[*] Solicitud de Ticket emitida para la TUI: {} (PID: {})", client_name, client_pid);
 
-    // Esperar respuesta interactiva del usuario con timeout de 45 segundos
-    match tokio::time::timeout(Duration::from_secs(45), rx).await {
+    // Esperar respuesta interactiva del usuario con timeout de 120 segundos
+    match tokio::time::timeout(Duration::from_secs(120), rx).await {
         Ok(Ok(Some((approved, duration_seconds)))) => {
+            state.pending_ticket_prompts.lock().retain(|r| r.request_id != request_id);
             if approved {
                 let ticket = state.engine.api_tickets.issue_ticket(
                     &client_name,
@@ -352,10 +355,14 @@ async fn handle_request_ticket(body: &str, state: &RestServerState) -> String {
         Ok(Ok(None)) | Err(_) => {
             // Limpiar
             state.pending_requests.lock().remove(&request_id);
+            state.pending_ticket_prompts.lock().retain(|r| r.request_id != request_id);
+            let _ = state.notif_tx.send(IpcNotification::ApiTicketResolved { request_id: request_id.clone() });
             build_response(408, "Request Timeout", r#"{"status": "timeout", "error": "Tiempo de espera agotado sin autorización del usuario"}"#)
         }
         Ok(Err(_)) => {
             state.pending_requests.lock().remove(&request_id);
+            state.pending_ticket_prompts.lock().retain(|r| r.request_id != request_id);
+            let _ = state.notif_tx.send(IpcNotification::ApiTicketResolved { request_id: request_id.clone() });
             build_response(500, "Internal Server Error", r#"{"status": "error", "error": "Canal de autorización cancelado"}"#)
         }
     }

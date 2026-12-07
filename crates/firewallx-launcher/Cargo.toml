@@ -5,6 +5,8 @@ edition = "2021"
 
 [dependencies]
 windows = { workspace = true }
+firewallx-ipc = { path = "../firewallx-ipc" }
+tokio = { workspace = true }
 
 [build-dependencies]
 winres = "0.1"

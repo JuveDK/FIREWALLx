@@ -116,20 +116,29 @@ impl ApiTicketStore {
 
     /// Purgar tickets vencidos y devolver la lista de los que acaban de expirar
     pub fn prune_expired(&self) -> Vec<ApiTicket> {
-        let mut expired = Vec::new();
         let now = Utc::now();
-        let mut tickets = self.tickets.write();
-
-        for ticket in tickets.values_mut() {
-            if ticket.is_active {
-                if let Some(exp) = ticket.expires_at {
-                    if exp <= now {
-                        ticket.is_active = false;
-                        expired.push(ticket.clone());
-                    }
-                }
-            }
+        // Fast-path de solo lectura: evitar write lock cada segundo cuando ningún ticket expiró
+        let has_expired = self
+            .tickets
+            .read()
+            .values()
+            .any(|t| t.is_active && t.expires_at.is_some_and(|exp| exp <= now));
+        if !has_expired {
+            return Vec::new();
         }
+
+        let mut tickets = self.tickets.write();
+        let expired: Vec<ApiTicket> = tickets
+            .values_mut()
+            .filter_map(|ticket| {
+                if ticket.is_active && ticket.expires_at.is_some_and(|exp| exp <= now) {
+                    ticket.is_active = false;
+                    Some(ticket.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
 
         if !expired.is_empty() {
             drop(tickets);
@@ -212,9 +221,7 @@ impl ApiTicketStore {
 
         let mut map = self.tickets.write();
         map.clear();
-        for ticket in storage.tickets {
-            map.insert(ticket.ticket_id.clone(), ticket);
-        }
+        map.extend(storage.tickets.into_iter().map(|t| (t.ticket_id.clone(), t)));
 
         Ok(())
     }

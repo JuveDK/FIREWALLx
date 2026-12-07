@@ -217,24 +217,51 @@ pub static DOH_RESOLVER_IPS: &[&str] = &[
 pub struct TelemetryShield {
     pub profile: TelemetryProfile,
     parsed_cidrs: Vec<(IpNet, TelemetryCategory, &'static str)>,
+    parsed_doh_ips: Vec<IpAddr>,
+}
+
+#[inline]
+fn domain_matches_suffix(clean_domain: &str, suffix: &str) -> bool {
+    if clean_domain == suffix {
+        return true;
+    }
+    clean_domain.len() > suffix.len()
+        && clean_domain.ends_with(suffix)
+        && clean_domain.as_bytes()[clean_domain.len() - suffix.len() - 1] == b'.'
 }
 
 impl TelemetryShield {
     pub fn new(profile: TelemetryProfile) -> Self {
-        let mut parsed_cidrs = Vec::new();
+        let mut parsed_cidrs = Vec::with_capacity(TELEMETRY_CIDRS.len());
         for (cidr_str, cat, desc) in TELEMETRY_CIDRS {
             if let Ok(net) = IpNet::from_str(cidr_str) {
                 parsed_cidrs.push((net, *cat, *desc));
             }
         }
+        let mut parsed_doh_ips = Vec::with_capacity(DOH_RESOLVER_IPS.len());
+        for &ip_str in DOH_RESOLVER_IPS {
+            if let Ok(ip) = IpAddr::from_str(ip_str) {
+                parsed_doh_ips.push(ip);
+            }
+        }
         Self {
             profile,
             parsed_cidrs,
+            parsed_doh_ips,
         }
     }
 
     pub fn set_profile(&mut self, profile: TelemetryProfile) {
         self.profile = profile;
+    }
+
+    fn is_doh_domain_blocked_clean(&self, clean: &str) -> Option<&'static str> {
+        for &doh_domain in DOH_RESOLVER_DOMAINS {
+            if domain_matches_suffix(clean, doh_domain) {
+                return Some("DNS-over-HTTPS Resolver (Evasión de Filtrado DNS)");
+            }
+        }
+        None
     }
 
     pub fn is_domain_blocked(&self, domain: &str) -> Option<(&'static str, TelemetryCategory)> {
@@ -249,14 +276,14 @@ impl TelemetryShield {
                 // En modo Balanceado mantenemos NCSI para que el ícono de internet de la barra de tareas no muestre advertencia
                 continue;
             }
-            if clean_domain == *tel_domain || clean_domain.ends_with(&format!(".{}", tel_domain)) {
+            if domain_matches_suffix(&clean_domain, tel_domain) {
                 return Some((*desc, *cat));
             }
         }
 
         // ALTO-01: Verificar si el dominio es un resolver DoH (evasión de filtrado DNS)
         // Se bloquea en todos los perfiles excepto Off, para evitar bypass del escudo
-        if let Some(reason) = self.is_doh_domain_blocked(&clean_domain) {
+        if let Some(reason) = self.is_doh_domain_blocked_clean(&clean_domain) {
             return Some((reason, TelemetryCategory::Telemetry));
         }
 
@@ -269,12 +296,7 @@ impl TelemetryShield {
             return None;
         }
         let clean = domain.trim().trim_end_matches('.').to_lowercase();
-        for &doh_domain in DOH_RESOLVER_DOMAINS {
-            if clean == doh_domain || clean.ends_with(&format!(".{}", doh_domain)) {
-                return Some("DNS-over-HTTPS Resolver (Evasión de Filtrado DNS)");
-            }
-        }
-        None
+        self.is_doh_domain_blocked_clean(&clean)
     }
 
     pub fn is_ip_blocked(&self, ip: &IpAddr) -> Option<(&'static str, TelemetryCategory)> {
@@ -291,12 +313,12 @@ impl TelemetryShield {
             }
         }
 
-        // ALTO-01: Verificar si la IP es un resolver DoH conocido
-        let ip_str = ip.to_string();
-        for &doh_ip in DOH_RESOLVER_IPS {
-            if ip_str == doh_ip {
-                return Some(("DNS-over-HTTPS Resolver IP (Evasión de Filtrado DNS)", TelemetryCategory::Telemetry));
-            }
+        // ALTO-01: Verificar si la IP es un resolver DNS/DoH público.
+        // Solo se bloquea por IP completa en el perfil StrictIsolated; en Balanced/Aggressive
+        // el bloqueo de DoH se realiza por SNI/dominio (DOH_RESOLVER_DOMAINS) y TCP 853 (DoT),
+        // preservando el funcionamiento de DNS estándar (UDP/TCP 53) e ICMP hacia 8.8.8.8 / 1.1.1.1.
+        if self.profile == TelemetryProfile::StrictIsolated && self.parsed_doh_ips.contains(ip) {
+            return Some(("DNS-over-HTTPS Resolver IP (Aislamiento Estricto)", TelemetryCategory::Telemetry));
         }
 
         None
@@ -307,8 +329,11 @@ impl TelemetryShield {
             return None;
         }
 
-        let clean_sid = service_sid.trim().to_uppercase();
-        TELEMETRY_SERVICES.iter().find(|&service| clean_sid == service.service_sid.to_uppercase() || clean_sid == service.service_name.to_uppercase()).map(|v| v as _)
+        let clean_sid = service_sid.trim();
+        TELEMETRY_SERVICES.iter().find(|&service| {
+            clean_sid.eq_ignore_ascii_case(service.service_sid)
+                || clean_sid.eq_ignore_ascii_case(service.service_name)
+        })
     }
 
     pub fn get_active_rules_count(&self) -> (usize, usize, usize) {
@@ -316,7 +341,11 @@ impl TelemetryShield {
             return (0, 0, 0);
         }
         let domain_count = TELEMETRY_DOMAINS.len() + DOH_RESOLVER_DOMAINS.len();
-        let cidr_count = self.parsed_cidrs.len() + DOH_RESOLVER_IPS.len();
+        let cidr_count = if self.profile == TelemetryProfile::StrictIsolated {
+            self.parsed_cidrs.len() + DOH_RESOLVER_IPS.len()
+        } else {
+            self.parsed_cidrs.len()
+        };
         let service_count = TELEMETRY_SERVICES.len();
         (domain_count, cidr_count, service_count)
     }
@@ -356,9 +385,15 @@ mod tests {
         let ip: IpAddr = "13.107.4.50".parse().unwrap();
         assert!(shield.is_ip_blocked(&ip).is_some());
 
-        // 8.8.8.8 está en DOH_RESOLVER_IPS, por lo que debe estar bloqueada
+        // En perfil Balanced, 8.8.8.8 NO se bloquea por IP completa para no romper UDP 53 ni ping
         let doh_ip: IpAddr = "8.8.8.8".parse().unwrap();
-        assert!(shield.is_ip_blocked(&doh_ip).is_some());
+        assert!(shield.is_ip_blocked(&doh_ip).is_none());
+        // Pero el dominio DoH sí está bloqueado en Balanced
+        assert!(shield.is_domain_blocked("dns.google").is_some());
+
+        // En perfil StrictIsolated, 8.8.8.8 sí se bloquea también por IP
+        let strict_shield = TelemetryShield::new(TelemetryProfile::StrictIsolated);
+        assert!(strict_shield.is_ip_blocked(&doh_ip).is_some());
 
         // Una IP pública limpia común (Google Web Server) no debe ser bloqueada
         let clean_ip: IpAddr = "142.250.190.46".parse().unwrap();

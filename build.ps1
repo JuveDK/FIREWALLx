@@ -28,6 +28,13 @@ if ($env:CARGO_TARGET_DIR) {
     }
 }
 
+# 2.2 Sincronizar el lanzador principal FIREWALLx.exe en la raiz y en target\release
+$launcherBin = Join-Path $localRelease "firewallx-launcher.exe"
+if (Test-Path $launcherBin) {
+    Copy-Item -Path $launcherBin -Destination (Join-Path $PSScriptRoot "FIREWALLx.exe") -Force
+    Copy-Item -Path $launcherBin -Destination (Join-Path $localRelease "FIREWALLx.exe") -Force
+}
+
 # 3. Incrustar icono en los ejecutables PE
 Write-Host "[2/3] Incrustando icono en ejecutables PE..." -ForegroundColor Green
 if (Get-Command python -ErrorAction SilentlyContinue) {

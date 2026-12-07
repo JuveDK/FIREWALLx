@@ -38,15 +38,34 @@ schtasks /create /tn "FIREWALLx_Autostart" /tr "\"!TARGET_EXE!\"" /sc onlogon /r
 
 if %errorlevel% equ 0 (
     echo.
-    echo ============================================================
     echo [EXITO] Tarea 'FIREWALLx_Autostart' creada correctamente.
     echo FIREWALLx iniciara con privilegios de Kernel en el arranque
     echo absoluto de Windows sin volver a pedir permisos UAC.
-    echo ============================================================
 ) else (
     echo.
     echo [!] ERROR al registrar la tarea programada. Codigo: %errorlevel%
 )
+
+:: 5. Registrar accion en el menu contextual del mouse (Boton Derecho) para aplicaciones (.exe)
+echo.
+echo [*] Registrando menu contextual del mouse para archivos .exe...
+set "ICO_FILE=%~dp0assets\firewallx.ico"
+
+:: Asegurar que el verbo por defecto siga siendo 'open'
+reg add "HKCR\exefile\shell" /ve /d "open" /f >nul 2>&1
+reg add "HKCU\Software\Classes\exefile\shell" /ve /d "open" /f >nul 2>&1
+
+reg add "HKCR\exefile\shell\FIREWALLx" /ve /d "Configurar permisos en FIREWALLx" /f >nul 2>&1
+reg add "HKCR\exefile\shell\FIREWALLx" /v "Icon" /d "\"!TARGET_EXE!,0\"" /f >nul 2>&1
+reg add "HKCR\exefile\shell\FIREWALLx\command" /ve /d "\"!TARGET_EXE!\" --manage-app \"%%1\"" /f >nul 2>&1
+
+reg add "HKCU\Software\Classes\exefile\shell\FIREWALLx" /ve /d "Configurar permisos en FIREWALLx" /f >nul 2>&1
+reg add "HKCU\Software\Classes\exefile\shell\FIREWALLx" /v "Icon" /d "\"!TARGET_EXE!,0\"" /f >nul 2>&1
+reg add "HKCU\Software\Classes\exefile\shell\FIREWALLx\command" /ve /d "\"!TARGET_EXE!\" --manage-app \"%%1\"" /f >nul 2>&1
+
+echo [EXITO] Menu contextual registrado con icono nativo embebido.
+echo Al hacer clic derecho sobre cualquier .exe aparecera 'Configurar permisos en FIREWALLx'.
+echo ============================================================
 
 echo.
 pause
